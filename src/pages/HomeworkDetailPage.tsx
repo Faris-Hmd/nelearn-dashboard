@@ -618,11 +618,19 @@ export const HomeworkDetailPage: React.FC = () => {
 
           <button
             onClick={async () => {
-              await callEdgeFunction('homework-notify', {
-                action: 'publish_homework',
+              const res = await callEdgeFunction<{ notified_students: number; all_submitted?: boolean }>('homework-notify', {
+                action: 'send_reminder',
                 homework_id: hw.id,
               });
-              showToast('Notification sent');
+              showToast(
+                res.all_submitted || res.notified_students === 0
+                  ? isRTL
+                    ? 'جميع الطلاب قاموا بالتسليم بالفعل'
+                    : 'All students have already submitted'
+                  : isRTL
+                    ? `تم إرسال التذكير إلى ${res.notified_students} طالب لم يسلم بعد`
+                    : `Reminder sent to ${res.notified_students} unsubmitted student(s)`,
+              );
             }}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer"
           >
