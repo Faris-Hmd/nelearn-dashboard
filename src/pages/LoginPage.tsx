@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Globe, Lock, Mail } from 'lucide-react';
+import { Globe, Loader2, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { NelearnLogo } from '../components/NelearnLogo';
 
@@ -89,8 +89,9 @@ export const LoginPage: React.FC = () => {
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-60 text-white font-extrabold text-sm transition-colors cursor-pointer"
+            className="w-full py-3 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-60 text-white font-extrabold text-sm transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
           >
+            {busy && <Loader2 className="w-4 h-4 animate-spin" />}
             {busy ? t('signingIn') : t('signIn')}
           </button>
         </form>

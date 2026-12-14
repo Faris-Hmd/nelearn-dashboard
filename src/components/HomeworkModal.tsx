@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Paperclip, Trash2, Upload, X } from 'lucide-react';
+import { Loader2, Paperclip, Trash2, Upload, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { callEdgeFunction, supabase } from '../lib/supabase';
 import { formatBytes } from '../lib/i18n';
@@ -537,7 +537,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="px-4 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold text-[#5F5A54] cursor-pointer"
+            className="px-4 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold text-[#5F5A54] cursor-pointer disabled:opacity-50"
           >
             {t('cancel')}
           </button>
@@ -545,17 +545,23 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
             type="button"
             onClick={() => handleSave('draft')}
             disabled={busy}
-            className="px-4 py-2 rounded-xl border border-[#D08030] bg-[#FDF3E4] text-xs font-bold text-[#1A1A1A] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#D08030] bg-[#FDF3E4] text-xs font-bold text-[#1A1A1A] cursor-pointer disabled:opacity-60"
           >
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             {t('saveDraft')}
           </button>
           <button
             type="button"
             onClick={() => handleSave('published')}
             disabled={busy}
-            className="px-5 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
           >
-            {editing && editing.status === 'published' ? t('saveChanges') : t('publishAndNotify')}
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {busy
+              ? t('saving')
+              : editing && editing.status === 'published'
+                ? t('saveChanges')
+                : t('publishAndNotify')}
           </button>
         </div>
       </div>

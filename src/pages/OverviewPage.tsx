@@ -1,29 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, CalendarClock, ClipboardList, Plus, Users } from 'lucide-react';
+import { LoadingBar, LoadingSpinner, SyncStatusBadge } from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { supabase } from '../lib/supabase';
 import type { CourseRow, HomeworkRow } from '../lib/types';
+
+const OVERVIEW_TABLES = [
+  { table: 'courses' },
+  { table: 'course_doctors' },
+  { table: 'homeworks' },
+];
 
 export const OverviewPage: React.FC = () => {
   const { isRTL, t } = useAuth();
   const [courses, setCourses] = useState<CourseRow[]>([]);
   const [homeworks, setHomeworks] = useState<HomeworkRow[]>([]);
-  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    Promise.all([
+  const loadOverview = useCallback(async () => {
+    const [cRes, hRes] = await Promise.all([
       supabase.from('courses').select('id, code, name, name_ar, description, credit_hours').order('code'),
       supabase
         .from('homeworks')
         .select('*, courses(id, code, name, name_ar)')
         .order('due_at', { ascending: true }),
-    ]).then(([cRes, hRes]) => {
-      setCourses((cRes.data ?? []) as CourseRow[]);
-      setHomeworks((hRes.data ?? []) as HomeworkRow[]);
-      setLoading(false);
-    });
+    ]);
+    if (cRes.data) setCourses(cRes.data as CourseRow[]);
+    if (hRes.data) setHomeworks(hRes.data as HomeworkRow[]);
   }, []);
+
+  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+    channelKey: 'overview-live',
+    tables: OVERVIEW_TABLES,
+    onLoad: loadOverview,
+  });
 
   const activeHws = homeworks.filter((h) => h.status === 'published');
   const upcomingHws = activeHws
@@ -32,18 +43,27 @@ export const OverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <LoadingBar active={loading || refreshing} />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navOverview')}</h1>
           <p className="text-sm text-[#5F5A54] mt-0.5">{t('portalSubtitle')}</p>
         </div>
-        <Link
-          to="/homeworks?new=1"
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold shadow-sm transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          {t('createHomework')}
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SyncStatusBadge
+            status={realtimeStatus}
+            refreshing={refreshing}
+            onRefresh={() => void refreshNow()}
+          />
+          <Link
+            to="/homeworks?new=1"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold shadow-sm transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            {t('createHomework')}
+          </Link>
+        </div>
       </div>
 
       {/* Stat Cards */}
@@ -54,7 +74,11 @@ export const OverviewPage: React.FC = () => {
           </div>
           <div>
             <p className="text-xs font-bold text-[#5F5A54]">{t('assignedCourses')}</p>
-            <p className="text-2xl font-extrabold text-[#1A1A1A]">{loading ? '—' : courses.length}</p>
+            {loading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-[#E6DDD2]/60 animate-pulse" />
+            ) : (
+              <p className="text-2xl font-extrabold text-[#1A1A1A]">{courses.length}</p>
+            )}
           </div>
         </div>
 
@@ -64,7 +88,11 @@ export const OverviewPage: React.FC = () => {
           </div>
           <div>
             <p className="text-xs font-bold text-[#5F5A54]">{t('activeHomeworks')}</p>
-            <p className="text-2xl font-extrabold text-[#1A1A1A]">{loading ? '—' : activeHws.length}</p>
+            {loading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-[#E6DDD2]/60 animate-pulse" />
+            ) : (
+              <p className="text-2xl font-extrabold text-[#1A1A1A]">{activeHws.length}</p>
+            )}
           </div>
         </div>
 
@@ -74,7 +102,11 @@ export const OverviewPage: React.FC = () => {
           </div>
           <div>
             <p className="text-xs font-bold text-[#5F5A54]">{t('totalHomeworks')}</p>
-            <p className="text-2xl font-extrabold text-[#1A1A1A]">{loading ? '—' : homeworks.length}</p>
+            {loading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-[#E6DDD2]/60 animate-pulse" />
+            ) : (
+              <p className="text-2xl font-extrabold text-[#1A1A1A]">{homeworks.length}</p>
+            )}
           </div>
         </div>
       </div>
@@ -82,8 +114,12 @@ export const OverviewPage: React.FC = () => {
       {/* Assigned Courses */}
       <div className="bg-white rounded-2xl border border-[#E6DDD2] p-5 space-y-4">
         <h2 className="text-lg font-extrabold text-[#1A1A1A]">{t('assignedCourses')}</h2>
-        {courses.length === 0 ? (
-          <p className="text-sm text-[#5F5A54] py-4">{loading ? '...' : t('noCourses')}</p>
+        {loading ? (
+          <div className="py-8 flex justify-center">
+            <LoadingSpinner size="md" label={t('loadingData')} />
+          </div>
+        ) : courses.length === 0 ? (
+          <p className="text-sm text-[#5F5A54] py-4">{t('noCourses')}</p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {courses.map((c) => {
@@ -118,7 +154,11 @@ export const OverviewPage: React.FC = () => {
       {/* Upcoming Deadlines */}
       <div className="bg-white rounded-2xl border border-[#E6DDD2] p-5 space-y-3">
         <h2 className="text-lg font-extrabold text-[#1A1A1A]">{t('upcomingDeadlines')}</h2>
-        {upcomingHws.length === 0 ? (
+        {loading ? (
+          <div className="py-6 flex justify-center">
+            <LoadingSpinner size="sm" label={t('loadingData')} />
+          </div>
+        ) : upcomingHws.length === 0 ? (
           <p className="text-sm text-[#5F5A54] py-3">{t('noHomeworks')}</p>
         ) : (
           <div className="divide-y divide-[#E6DDD2]">

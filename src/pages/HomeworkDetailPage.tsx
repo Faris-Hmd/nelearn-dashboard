@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Loader2,
   Lock,
   Printer,
   Search,
@@ -16,7 +17,14 @@ import {
   Users,
   Wand2,
 } from 'lucide-react';
+import {
+  LoadingBar,
+  LoadingPanel,
+  LoadingSpinner,
+  SyncStatusBadge,
+} from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeSync, type RealtimeTableWatch } from '../hooks/useRealtimeSync';
 import { downloadXlsx, openPrintableReport } from '../lib/exportGrades';
 import { formatBytes } from '../lib/i18n';
 import { callEdgeFunction, getPublicPromptUrl, supabase } from '../lib/supabase';
@@ -49,7 +57,6 @@ export const HomeworkDetailPage: React.FC = () => {
   const [groups, setGroups] = useState<HomeworkGroupRow[]>([]);
   const [members, setMembers] = useState<HomeworkGroupMemberRow[]>([]);
   const [submissions, setSubmissions] = useState<HomeworkSubmissionRow[]>([]);
-  const [loading, setLoading] = useState(true);
 
   const [filter, setFilter] = useState<FilterMode>('all');
   const [search, setSearch] = useState('');
@@ -70,6 +77,8 @@ export const HomeworkDetailPage: React.FC = () => {
   const [previewLoading, setPreviewLoading] = useState(false);
 
   const [busyAction, setBusyAction] = useState(false);
+  const [busyReminder, setBusyReminder] = useState(false);
+  const [busyLockGroupId, setBusyLockGroupId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   function showToast(msg: string) {
@@ -77,9 +86,8 @@ export const HomeworkDetailPage: React.FC = () => {
     setTimeout(() => setToast(null), 3000);
   }
 
-  async function loadAll() {
+  const loadAll = useCallback(async () => {
     if (!hwId) return;
-    setLoading(true);
     const { data: hwData } = await supabase
       .from('homeworks')
       .select('*, courses(id, code, name, name_ar)')
@@ -90,7 +98,6 @@ export const HomeworkDetailPage: React.FC = () => {
     setHw(hwRow);
 
     if (!hwRow) {
-      setLoading(false);
       return;
     }
 
@@ -125,12 +132,43 @@ export const HomeworkDetailPage: React.FC = () => {
     setGroups((grpRes.data ?? []) as HomeworkGroupRow[]);
     setMembers((memRes.data ?? []) as HomeworkGroupMemberRow[]);
     setSubmissions((subRes.data ?? []) as HomeworkSubmissionRow[]);
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    loadAll();
   }, [hwId]);
+
+  const realtimeTables = useMemo<RealtimeTableWatch[]>(
+    () => [
+      {
+        table: 'homeworks',
+        shouldRefresh: (p) =>
+          p.eventType === 'DELETE' || Number((p.new as Record<string, unknown>)?.id) === hwId,
+      },
+      {
+        table: 'homework_submissions',
+        shouldRefresh: (p) =>
+          p.eventType === 'DELETE' ||
+          Number((p.new as Record<string, unknown>)?.homework_id) === hwId,
+      },
+      {
+        table: 'homework_groups',
+        shouldRefresh: (p) =>
+          p.eventType === 'DELETE' ||
+          Number((p.new as Record<string, unknown>)?.homework_id) === hwId,
+      },
+      {
+        table: 'homework_group_members',
+        shouldRefresh: (p) =>
+          p.eventType === 'DELETE' ||
+          Number((p.new as Record<string, unknown>)?.homework_id) === hwId,
+      },
+    ],
+    [hwId],
+  );
+
+  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+    channelKey: `hw-detail-${hwId}`,
+    tables: realtimeTables,
+    onLoad: loadAll,
+    enabled: hwId > 0,
+  });
 
   const studentById = useMemo(() => {
     const m = new Map<string, EnrolledStudentRow>();
@@ -392,7 +430,7 @@ export const HomeworkDetailPage: React.FC = () => {
       }).catch(() => {});
 
       showToast(t('gradeSaved'));
-      await loadAll();
+      await refreshNow();
 
       if (advanceNext) {
         const curIdx = filteredItems.findIndex((i) => i.key === selectedItem.key);
@@ -429,7 +467,7 @@ export const HomeworkDetailPage: React.FC = () => {
         })
         .in('id', ungradedIds);
 
-      await loadAll();
+      await refreshNow();
       showToast(t('gradeSaved'));
     } finally {
       setBusyAction(false);
@@ -444,7 +482,7 @@ export const HomeworkDetailPage: React.FC = () => {
         p_homework_id: hw.id,
       });
       if (error) throw error;
-      await loadAll();
+      await refreshNow();
       showToast(`${data ?? 0} teams created`);
     } finally {
       setBusyAction(false);
@@ -452,11 +490,16 @@ export const HomeworkDetailPage: React.FC = () => {
   }
 
   async function handleToggleGroupLock(grp: HomeworkGroupRow) {
-    await supabase
-      .from('homework_groups')
-      .update({ is_locked: !grp.is_locked })
-      .eq('id', grp.id);
-    await loadAll();
+    setBusyLockGroupId(grp.id);
+    try {
+      await supabase
+        .from('homework_groups')
+        .update({ is_locked: !grp.is_locked })
+        .eq('id', grp.id);
+      await refreshNow();
+    } finally {
+      setBusyLockGroupId(null);
+    }
   }
 
   function buildExportRows(): { headers: string[]; rows: Array<Array<string | number>> } {
@@ -565,7 +608,7 @@ export const HomeworkDetailPage: React.FC = () => {
   }
 
   if (loading) {
-    return <div className="p-8 text-center text-sm text-[#5F5A54]">...</div>;
+    return <LoadingPanel />;
   }
   if (!hw) {
     return <div className="p-8 text-center text-sm text-[#C62828]">Homework not found</div>;
@@ -577,6 +620,8 @@ export const HomeworkDetailPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <LoadingBar active={loading || refreshing || busyAction || busyReminder} />
+
       {toast && (
         <div className="fixed bottom-5 end-5 z-50 bg-[#1B1B1B] text-white border-b-2 border-[#00A450] px-4 py-2.5 rounded-xl text-xs font-extrabold shadow-lg">
           {toast}
@@ -594,13 +639,23 @@ export const HomeworkDetailPage: React.FC = () => {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
+          <SyncStatusBadge
+            status={realtimeStatus}
+            refreshing={refreshing}
+            onRefresh={() => void refreshNow()}
+          />
+
           {hw.submission_mode === 'group' && stats.unassignedCount > 0 && (
             <button
               onClick={handleAutoGroup}
               disabled={busyAction}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FDF3E4] border border-[#D08030] text-xs font-extrabold text-[#1A1A1A] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FDF3E4] border border-[#D08030] text-xs font-extrabold text-[#1A1A1A] cursor-pointer disabled:opacity-60"
             >
-              <Wand2 className="w-3.5 h-3.5 text-[#D08030]" />
+              {busyAction ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D08030]" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5 text-[#D08030]" />
+              )}
               {t('autoGroupBtn')} ({stats.unassignedCount})
             </button>
           )}
@@ -609,33 +664,47 @@ export const HomeworkDetailPage: React.FC = () => {
             <button
               onClick={handleBulkMarkChecked}
               disabled={busyAction}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#E6F7EE] border border-[#00A450]/40 text-xs font-extrabold text-[#00A450] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#E6F7EE] border border-[#00A450]/40 text-xs font-extrabold text-[#00A450] cursor-pointer disabled:opacity-60"
             >
-              <CheckCircle2 className="w-3.5 h-3.5" />
+              {busyAction ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              )}
               {t('markAllSubmittedBtn')}
             </button>
           )}
 
           <button
+            disabled={busyReminder}
             onClick={async () => {
-              const res = await callEdgeFunction<{ notified_students: number; all_submitted?: boolean }>('homework-notify', {
-                action: 'send_reminder',
-                homework_id: hw.id,
-              });
-              showToast(
-                res.all_submitted || res.notified_students === 0
-                  ? isRTL
-                    ? 'جميع الطلاب قاموا بالتسليم بالفعل'
-                    : 'All students have already submitted'
-                  : isRTL
-                    ? `تم إرسال التذكير إلى ${res.notified_students} طالب لم يسلم بعد`
-                    : `Reminder sent to ${res.notified_students} unsubmitted student(s)`,
-              );
+              setBusyReminder(true);
+              try {
+                const res = await callEdgeFunction<{ notified_students: number; all_submitted?: boolean }>('homework-notify', {
+                  action: 'send_reminder',
+                  homework_id: hw.id,
+                });
+                showToast(
+                  res.all_submitted || res.notified_students === 0
+                    ? isRTL
+                      ? 'جميع الطلاب قاموا بالتسليم بالفعل'
+                      : 'All students have already submitted'
+                    : isRTL
+                      ? `تم إرسال التذكير إلى ${res.notified_students} طالب لم يسلم بعد`
+                      : `Reminder sent to ${res.notified_students} unsubmitted student(s)`,
+                );
+              } finally {
+                setBusyReminder(false);
+              }
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer disabled:opacity-60"
           >
-            <Bell className="w-3.5 h-3.5 text-[#D08030]" />
-            {t('resendReminderBtn')}
+            {busyReminder ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D08030]" />
+            ) : (
+              <Bell className="w-3.5 h-3.5 text-[#D08030]" />
+            )}
+            {busyReminder ? t('sending') : t('resendReminderBtn')}
           </button>
 
           <button
@@ -839,9 +908,12 @@ export const HomeworkDetailPage: React.FC = () => {
                 {selectedItem.group && (
                   <button
                     onClick={() => handleToggleGroupLock(selectedItem.group!)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E6DDD2] text-xs font-bold cursor-pointer"
+                    disabled={busyLockGroupId === selectedItem.group.id}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E6DDD2] text-xs font-bold cursor-pointer disabled:opacity-60"
                   >
-                    {selectedItem.group.is_locked ? (
+                    {busyLockGroupId === selectedItem.group.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C46339]" />
+                    ) : selectedItem.group.is_locked ? (
                       <>
                         <Lock className="w-3.5 h-3.5 text-[#C62828]" /> Locked
                       </>
@@ -890,7 +962,9 @@ export const HomeworkDetailPage: React.FC = () => {
                     </div>
 
                     {previewLoading && (
-                      <div className="py-6 text-center text-xs text-[#5F5A54]">...</div>
+                      <div className="py-6 flex justify-center">
+                        <LoadingSpinner size="sm" label={t('loadingPreview')} />
+                      </div>
                     )}
                     {previewErr && (
                       <div className="rounded-lg bg-[#FDECEC] text-[#C62828] text-xs font-bold p-3">
@@ -1064,17 +1138,22 @@ export const HomeworkDetailPage: React.FC = () => {
                         type="button"
                         onClick={() => saveCurrentGrade(false)}
                         disabled={busyAction}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-extrabold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                       >
-                        <Check className="w-3.5 h-3.5 text-[#00A450]" />
-                        {t('saveGrade')}
+                        {busyAction ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00A450]" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5 text-[#00A450]" />
+                        )}
+                        {busyAction ? t('saving') : t('saveGrade')}
                       </button>
                       <button
                         type="button"
                         onClick={() => saveCurrentGrade(true)}
                         disabled={busyAction}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs font-extrabold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
                       >
+                        {busyAction && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                         {t('saveAndNext')}
                       </button>
                     </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Calendar,
@@ -6,13 +6,16 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Loader2,
   Plus,
   Printer,
   Trash2,
   Users,
 } from 'lucide-react';
+import { LoadingBar, LoadingPanel, SyncStatusBadge } from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
 import { HomeworkModal } from '../components/HomeworkModal';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { downloadXlsx, openPrintableReport } from '../lib/exportGrades';
 import { supabase } from '../lib/supabase';
 import type {
@@ -24,6 +27,13 @@ import type {
   HomeworkSubmissionRow,
 } from '../lib/types';
 
+const HOMEWORKS_TABLES = [
+  { table: 'courses' },
+  { table: 'course_doctors' },
+  { table: 'homeworks' },
+  { table: 'homework_submissions' },
+];
+
 export const HomeworksPage: React.FC = () => {
   const { isRTL, t } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -32,34 +42,37 @@ export const HomeworksPage: React.FC = () => {
   const [courses, setCourses] = useState<CourseRow[]>([]);
   const [homeworks, setHomeworks] = useState<HomeworkRow[]>([]);
   const [subCounts, setSubCounts] = useState<Record<number, number>>({});
-  const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'pdf' | null>(null);
 
   const [courseFilter, setCourseFilter] = useState<number>(initialCourseId);
   const [statusFilter, setStatusFilter] = useState<'all' | HomeworkStatus>('all');
   const [modalOpen, setModalOpen] = useState(searchParams.get('new') === '1');
   const [editing, setEditing] = useState<HomeworkRow | null>(null);
 
-  async function loadData() {
-    setLoading(true);
+  const loadData = useCallback(async () => {
     const [cRes, hRes, sRes] = await Promise.all([
       supabase.from('courses').select('id, code, name, name_ar, description, credit_hours').order('code'),
       supabase.from('homeworks').select('*, courses(id, code, name, name_ar)').order('created_at', { ascending: false }),
       supabase.from('homework_submissions').select('homework_id'),
     ]);
-    setCourses((cRes.data ?? []) as CourseRow[]);
-    setHomeworks((hRes.data ?? []) as HomeworkRow[]);
-    const counts: Record<number, number> = {};
-    for (const row of sRes.data ?? []) {
-      const id = (row as { homework_id: number }).homework_id;
-      counts[id] = (counts[id] ?? 0) + 1;
+    if (cRes.data) setCourses(cRes.data as CourseRow[]);
+    if (hRes.data) setHomeworks(hRes.data as HomeworkRow[]);
+    if (sRes.data) {
+      const counts: Record<number, number> = {};
+      for (const row of sRes.data) {
+        const id = (row as { homework_id: number }).homework_id;
+        counts[id] = (counts[id] ?? 0) + 1;
+      }
+      setSubCounts(counts);
     }
-    setSubCounts(counts);
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    loadData();
   }, []);
+
+  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+    channelKey: 'homeworks-live',
+    tables: HOMEWORKS_TABLES,
+    onLoad: loadData,
+  });
 
   useEffect(() => {
     if (searchParams.get('new') === '1') {
@@ -80,8 +93,13 @@ export const HomeworksPage: React.FC = () => {
 
   async function handleDelete(hw: HomeworkRow) {
     if (!window.confirm(t('deleteHwConfirm'))) return;
-    await supabase.from('homeworks').delete().eq('id', hw.id);
-    loadData();
+    setDeletingId(hw.id);
+    try {
+      await supabase.from('homeworks').delete().eq('id', hw.id);
+      await refreshNow();
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   async function buildCourseMatrix(cId: number) {
@@ -164,47 +182,61 @@ export const HomeworksPage: React.FC = () => {
   }
 
   async function handleExportCourseMatrix(format: 'csv' | 'pdf') {
-    if (!courseFilter) return;
-    const { course, courseHws, headers, rows } = await buildCourseMatrix(courseFilter);
-    if (!course) return;
-    if (format === 'csv') {
-      downloadXlsx({
-        filename: `${course.code}_all_homeworks_matrix.xlsx`,
-        sheetName: `${course.code}_Grades`,
-        headers,
-        rows,
-        isRTL,
-      });
-    } else {
-      openPrintableReport({
-        title: `${course.code} — ${isRTL ? course.name_ar || course.name : course.name}`,
-        subtitle: `${courseHws.length} ${t('navHomeworks')}`,
-        stats: [
-          { label: t('navHomeworks'), value: courseHws.length },
-          { label: t('submissionsLabel'), value: rows.length },
-        ],
-        headers,
-        rows,
-        isRTL,
-      });
+    if (!courseFilter || exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      const { course, courseHws, headers, rows } = await buildCourseMatrix(courseFilter);
+      if (!course) return;
+      if (format === 'csv') {
+        downloadXlsx({
+          filename: `${course.code}_all_homeworks_matrix.xlsx`,
+          sheetName: `${course.code}_Grades`,
+          headers,
+          rows,
+          isRTL,
+        });
+      } else {
+        openPrintableReport({
+          title: `${course.code} — ${isRTL ? course.name_ar || course.name : course.name}`,
+          subtitle: `${courseHws.length} ${t('navHomeworks')}`,
+          stats: [
+            { label: t('navHomeworks'), value: courseHws.length },
+            { label: t('submissionsLabel'), value: rows.length },
+          ],
+          headers,
+          rows,
+          isRTL,
+        });
+      }
+    } finally {
+      setExportingFormat(null);
     }
   }
 
   return (
     <div className="space-y-5">
+      <LoadingBar active={loading || refreshing || exportingFormat !== null} />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navHomeworks')}</h1>
-        <button
-          onClick={() => {
-            setEditing(null);
-            setModalOpen(true);
-          }}
-          disabled={courses.length === 0}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold shadow-sm cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          {t('createHomework')}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SyncStatusBadge
+            status={realtimeStatus}
+            refreshing={refreshing}
+            onRefresh={() => void refreshNow()}
+          />
+          <button
+            onClick={() => {
+              setEditing(null);
+              setModalOpen(true);
+            }}
+            disabled={courses.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {t('createHomework')}
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -248,17 +280,27 @@ export const HomeworksPage: React.FC = () => {
           <div className="ms-auto flex items-center gap-2">
             <button
               onClick={() => handleExportCourseMatrix('csv')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer"
+              disabled={exportingFormat !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer disabled:opacity-60"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#00A450]" />
-              {t('exportCsv')}
+              {exportingFormat === 'csv' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00A450]" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#00A450]" />
+              )}
+              {exportingFormat === 'csv' ? t('exporting') : t('exportCsv')}
             </button>
             <button
               onClick={() => handleExportCourseMatrix('pdf')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B1B1B] text-white text-xs font-bold cursor-pointer"
+              disabled={exportingFormat !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B1B1B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
             >
-              <Printer className="w-3.5 h-3.5 text-[#E59F52]" />
-              {t('exportPdf')}
+              {exportingFormat === 'pdf' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E59F52]" />
+              ) : (
+                <Printer className="w-3.5 h-3.5 text-[#E59F52]" />
+              )}
+              {exportingFormat === 'pdf' ? t('exporting') : t('exportPdf')}
             </button>
           </div>
         )}
@@ -266,9 +308,7 @@ export const HomeworksPage: React.FC = () => {
 
       {/* List */}
       {loading ? (
-        <div className="bg-white rounded-2xl border border-[#E6DDD2] p-10 text-center text-sm text-[#5F5A54]">
-          ...
-        </div>
+        <LoadingPanel />
       ) : filtered.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#E6DDD2] p-12 text-center space-y-2">
           <FolderOpen className="w-10 h-10 text-[#5F5A54]/60 mx-auto" />
@@ -326,10 +366,15 @@ export const HomeworksPage: React.FC = () => {
                       </button>
                       <button
                         onClick={() => handleDelete(hw)}
-                        className="p-1.5 rounded-lg hover:bg-[#FDECEC] text-[#C62828] cursor-pointer"
+                        disabled={deletingId === hw.id}
+                        className="p-1.5 rounded-lg hover:bg-[#FDECEC] text-[#C62828] cursor-pointer disabled:opacity-50"
                         title={t('deleteHw')}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {deletingId === hw.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -380,7 +425,7 @@ export const HomeworksPage: React.FC = () => {
         initialCourseId={courseFilter || undefined}
         editing={editing}
         onClose={() => setModalOpen(false)}
-        onSaved={loadData}
+        onSaved={() => void refreshNow()}
       />
     </div>
   );
