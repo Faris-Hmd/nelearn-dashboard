@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, CalendarClock, ClipboardList, Plus, Users } from 'lucide-react';
-import { LoadingBar, LoadingSpinner, SyncStatusBadge } from '../components/LoadingIndicator';
+import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { supabase } from '../lib/supabase';
@@ -30,7 +30,7 @@ export const OverviewPage: React.FC = () => {
     if (hRes.data) setHomeworks(hRes.data as HomeworkRow[]);
   }, []);
 
-  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+  const { loading, refreshing } = useRealtimeSync({
     channelKey: 'overview-live',
     tables: OVERVIEW_TABLES,
     onLoad: loadOverview,
@@ -50,20 +50,13 @@ export const OverviewPage: React.FC = () => {
           <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navOverview')}</h1>
           <p className="text-sm text-[#5F5A54] mt-0.5">{t('portalSubtitle')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <SyncStatusBadge
-            status={realtimeStatus}
-            refreshing={refreshing}
-            onRefresh={() => void refreshNow()}
-          />
-          <Link
-            to="/homeworks?new=1"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold shadow-sm transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            {t('createHomework')}
-          </Link>
-        </div>
+        <Link
+          to="/homeworks?new=1"
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold shadow-sm transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+          {t('createHomework')}
+        </Link>
       </div>
 
       {/* Stat Cards */}

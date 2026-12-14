@@ -12,7 +12,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { LoadingBar, LoadingPanel, SyncStatusBadge } from '../components/LoadingIndicator';
+import { LoadingBar, LoadingPanel } from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
 import { HomeworkModal } from '../components/HomeworkModal';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
@@ -68,7 +68,7 @@ export const HomeworksPage: React.FC = () => {
     }
   }, []);
 
-  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+  const { loading, refreshing, refreshNow } = useRealtimeSync({
     channelKey: 'homeworks-live',
     tables: HOMEWORKS_TABLES,
     onLoad: loadData,
@@ -219,24 +219,17 @@ export const HomeworksPage: React.FC = () => {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navHomeworks')}</h1>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <SyncStatusBadge
-            status={realtimeStatus}
-            refreshing={refreshing}
-            onRefresh={() => void refreshNow()}
-          />
-          <button
-            onClick={() => {
-              setEditing(null);
-              setModalOpen(true);
-            }}
-            disabled={courses.length === 0}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold shadow-sm cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            {t('createHomework')}
-          </button>
-        </div>
+        <button
+          onClick={() => {
+            setEditing(null);
+            setModalOpen(true);
+          }}
+          disabled={courses.length === 0}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold shadow-sm cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          {t('createHomework')}
+        </button>
       </div>
 
       {/* Filters */}

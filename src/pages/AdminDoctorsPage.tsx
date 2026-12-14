@@ -1,6 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { BookOpen, KeyRound, Link2, Loader2, ShieldAlert, UserPlus, X } from 'lucide-react';
-import { LoadingBar, LoadingSpinner, SyncStatusBadge } from '../components/LoadingIndicator';
+import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { callEdgeFunction, supabase } from '../lib/supabase';
@@ -65,7 +65,7 @@ export const AdminDoctorsPage: React.FC = () => {
     }
   }, []);
 
-  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+  const { loading, refreshing, refreshNow } = useRealtimeSync({
     channelKey: 'admin-doctors-live',
     tables: ADMIN_DOCTORS_TABLES,
     onLoad: loadAll,
@@ -172,28 +172,21 @@ export const AdminDoctorsPage: React.FC = () => {
           <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('doctorsAdminTitle')}</h1>
           <p className="text-xs text-[#5F5A54] mt-1">{t('doctorsAdminSub')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <SyncStatusBadge
-            status={realtimeStatus}
-            refreshing={refreshing}
-            onRefresh={() => void refreshNow()}
-          />
-          <button
-            onClick={() => {
-              setLinkTarget(null);
-              setFullName('');
-              setTitle('د.');
-              setEmail('');
-              setPassword('');
-              setErr(null);
-              setAddOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold cursor-pointer"
-          >
-            <UserPlus className="w-4 h-4" />
-            {t('addDoctorBtn')}
-          </button>
-        </div>
+        <button
+          onClick={() => {
+            setLinkTarget(null);
+            setFullName('');
+            setTitle('د.');
+            setEmail('');
+            setPassword('');
+            setErr(null);
+            setAddOpen(true);
+          }}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold cursor-pointer"
+        >
+          <UserPlus className="w-4 h-4" />
+          {t('addDoctorBtn')}
+        </button>
       </div>
 
       <div className="bg-white rounded-2xl border border-[#E6DDD2] overflow-hidden">

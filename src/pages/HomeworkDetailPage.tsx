@@ -21,7 +21,6 @@ import {
   LoadingBar,
   LoadingPanel,
   LoadingSpinner,
-  SyncStatusBadge,
 } from '../components/LoadingIndicator';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync, type RealtimeTableWatch } from '../hooks/useRealtimeSync';
@@ -163,7 +162,7 @@ export const HomeworkDetailPage: React.FC = () => {
     [hwId],
   );
 
-  const { loading, refreshing, realtimeStatus, refreshNow } = useRealtimeSync({
+  const { loading, refreshing, refreshNow } = useRealtimeSync({
     channelKey: `hw-detail-${hwId}`,
     tables: realtimeTables,
     onLoad: loadAll,
@@ -639,12 +638,6 @@ export const HomeworkDetailPage: React.FC = () => {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
-          <SyncStatusBadge
-            status={realtimeStatus}
-            refreshing={refreshing}
-            onRefresh={() => void refreshNow()}
-          />
-
           {hw.submission_mode === 'group' && stats.unassignedCount > 0 && (
             <button
               onClick={handleAutoGroup}
