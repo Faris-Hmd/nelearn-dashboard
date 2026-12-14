@@ -3,6 +3,25 @@ import { createClient } from '@supabase/supabase-js';
 export const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string).trim();
 export const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string).trim();
 export const R2_PUBLIC_URL = ((import.meta.env.VITE_R2_PUBLIC_URL as string) || '').replace(/\/+$/, '');
+export const R2_WORKER_URL = (
+  (import.meta.env.VITE_R2_WORKER_URL as string) || 'https://nelearn-r2.nilearn-r2.workers.dev'
+).replace(/\/+$/, '');
+export const STAFF_EMAIL_DOMAIN = 'nelearn.edu';
+
+/**
+ * Normalizes a staff/admin login identifier into an email address.
+ * If no '@' is typed, automatically appends `@nelearn.edu`.
+ */
+export function normalizeStaffEmail(input: string): string {
+  const trimmed = input.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) return trimmed;
+  const local = trimmed
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9._+-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '');
+  return local ? `${local}@${STAFF_EMAIL_DOMAIN}` : '';
+}
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {

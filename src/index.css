@@ -21,12 +21,45 @@
 }
 
 @layer base {
+  html {
+    font-size: 16px;
+  }
+  @media (max-width: 639px) {
+    html {
+      font-size: 14px;
+    }
+  }
   body {
     font-family: 'Cairo', system-ui, -apple-system, sans-serif;
     background-color: var(--nl-bg);
     color: var(--nl-text);
     margin: 0;
   }
+}
+
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235F5A54' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-size: 1rem 1rem;
+  background-position: right 0.75rem center;
+  padding-inline-end: 2.25rem;
+  cursor: pointer;
+}
+
+[dir="rtl"] select:not([multiple]):not([size]) {
+  background-position: left 0.75rem center;
+}
+
+select:not([multiple]):not([size]):focus {
+  outline: none;
+  border-color: var(--nl-brand);
+}
+
+select:not([multiple]):not([size]):disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 @media print {

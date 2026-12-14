@@ -233,19 +233,24 @@ export const HomeworksPage: React.FC = () => {
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-2xl border border-[#E6DDD2] p-4 flex flex-wrap items-center gap-3">
-        <select
-          value={courseFilter}
-          onChange={(e) => setCourseFilter(Number(e.target.value))}
-          className="px-3.5 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm font-bold"
-        >
-          <option value={0}>{t('allCourses')}</option>
-          {courses.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.code} — {isRTL ? c.name_ar || c.name : c.name}
-            </option>
-          ))}
-        </select>
+      <div className="bg-white rounded-2xl border border-[#E6DDD2] p-4 flex flex-wrap items-end gap-3">
+        <div className="w-full sm:w-auto">
+          <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
+            {t('courseLabel')}
+          </label>
+          <select
+            value={courseFilter}
+            onChange={(e) => setCourseFilter(Number(e.target.value))}
+            className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm font-bold"
+          >
+            <option value={0}>{t('allCourses')}</option>
+            {courses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.code} — {isRTL ? c.name_ar || c.name : c.name}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <div className="flex flex-wrap gap-1.5">
           {(['all', 'published', 'draft', 'closed'] as const).map((st) => (

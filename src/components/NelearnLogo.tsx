@@ -20,19 +20,19 @@ export const NelearnLogo: React.FC<NelearnLogoProps> = ({
         <img
           src="/nelearn-book.png"
           alt="Nelearn"
-          className={isLg ? 'w-12 h-11 object-contain' : 'w-8 h-7 object-contain'}
+          className={isLg ? 'w-12 h-11 object-contain' : 'w-9 h-8 object-contain'}
         />
         <div className="flex flex-col items-center leading-none">
           <span
-            className={`font-extrabold tracking-[0.26em] ${
-              isLg ? 'text-[15px]' : 'text-[11px]'
+            className={`font-extrabold tracking-[0.24em] ${
+              isLg ? 'text-[15px]' : 'text-[12px]'
             } ${isLight ? 'text-[#1A1A1A]' : 'text-white'}`}
           >
             NELEARN
           </span>
           <span
-            className={`font-bold mt-0.5 ${
-              isLg ? 'text-[14px]' : 'text-[11px]'
+            className={`font-bold mt-1 ${
+              isLg ? 'text-[14px]' : 'text-[12px]'
             } ${isLight ? 'text-[#C46339]' : 'text-[#E59F52]'}`}
           >
             نيـــــلـــــيرن
@@ -41,8 +41,10 @@ export const NelearnLogo: React.FC<NelearnLogoProps> = ({
       </div>
       {subtitle && (
         <span
-          className={`mt-1 text-xs font-semibold ${
-            isLight ? 'text-[#5F5A54]' : 'text-white/75'
+          className={`mt-2.5 text-[11px] font-bold px-3 py-0.5 rounded-full ${
+            isLight
+              ? 'bg-[#F6ECE4] text-[#5F5A54]'
+              : 'bg-white/10 border border-white/10 text-white/85'
           }`}
         >
           {subtitle}

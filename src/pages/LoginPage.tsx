@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Globe, Loader2, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { NelearnLogo } from '../components/NelearnLogo';
+import { normalizeStaffEmail } from '../lib/supabase';
 
 export const LoginPage: React.FC = () => {
   const { signIn, authError, t, toggleLang } = useAuth();
@@ -10,12 +11,18 @@ export const LoginPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const resolvedEmail = normalizeStaffEmail(email);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (!resolvedEmail) {
+      setError(t('invalidEmailMsg'));
+      return;
+    }
     setBusy(true);
     try {
-      await signIn(email, password);
+      await signIn(resolvedEmail, password);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
@@ -59,15 +66,25 @@ export const LoginPage: React.FC = () => {
             <div className="relative">
               <Mail className="w-4 h-4 text-[#5F5A54] absolute top-1/2 -translate-y-1/2 start-3.5" />
               <input
-                type="email"
+                type="text"
+                inputMode="email"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="doctor@nelearn.edu"
+                placeholder="doctor / doctor@nelearn.edu"
                 className="w-full ps-10 pe-3.5 py-2.5 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 focus:outline-none focus:border-[#C46339] text-sm"
               />
             </div>
+            {resolvedEmail && !email.includes('@') && (
+              <p className="text-xs font-semibold text-[#C46339] px-1" dir="ltr">
+                {resolvedEmail}
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">

@@ -114,3 +114,73 @@ export interface EnrolledStudentRow {
   semester: number;
   status: string;
 }
+
+export type MaterialType =
+  | 'pdf'
+  | 'video'
+  | 'audio'
+  | 'image'
+  | 'slides'
+  | 'doc'
+  | 'archive'
+  | 'link'
+  | 'file';
+
+export interface ChapterRow {
+  id: number;
+  course_id: number;
+  chapter_number: number | null;
+  order_index: number;
+  title: string;
+  published_at: string | null;
+  created_at: string;
+}
+
+export interface MaterialRow {
+  id: number;
+  chapter_id: number;
+  type: MaterialType;
+  title: string;
+  r2_key: string | null;
+  url: string | null;
+  original_filename: string | null;
+  size_bytes: number | null;
+  duration_sec: number | null;
+  page_count: number | null;
+  version: number;
+  order_index: number;
+  updated_at: string;
+}
+
+export interface DepartmentRow {
+  id: number;
+  code: string;
+  name_en: string;
+  name_ar: string | null;
+}
+
+export interface CourseTargetRow {
+  course_id: number;
+  department_id: number;
+  semester: number;
+}
+
+export interface BatchRow {
+  id: number;
+  name: string;
+  entry_year: number;
+  current_semester: number;
+  created_at: string;
+}
+
+export interface StudentAdminRow {
+  student_id: string;
+  auth_user_id: string | null;
+  full_name: string;
+  department_id: number;
+  semester: number;
+  batch_id: number | null;
+  google_email: string | null;
+  status: string;
+  created_at: string;
+}

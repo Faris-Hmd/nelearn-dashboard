@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
+import { normalizeStaffEmail, supabase } from '../lib/supabase';
 import { dict, type TKey } from '../lib/i18n';
 import type { AuthRoleInfo, Lang } from '../lib/types';
 
@@ -118,8 +118,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   async function signIn(email: string, password: string) {
     setAuthError(null);
+    const normalizedEmail = normalizeStaffEmail(email);
+    if (!normalizedEmail) {
+      throw new Error(t('invalidEmailMsg'));
+    }
     const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
+      email: normalizedEmail,
       password,
     });
     if (error) throw error;

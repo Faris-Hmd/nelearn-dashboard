@@ -836,8 +836,8 @@ export const HomeworkDetailPage: React.FC = () => {
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-extrabold text-[#1A1A1A] truncate">{label}</p>
-                      <p className="text-[11px] font-semibold text-[#5F5A54] truncate" dir="ltr">
-                        {subLabel}
+                      <p className="text-[11px] font-semibold text-[#5F5A54] truncate">
+                        <span dir="ltr">{subLabel}</span>
                       </p>
                     </div>
 

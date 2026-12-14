@@ -5,9 +5,15 @@ import { Layout } from './components/Layout';
 import { LoginPage } from './pages/LoginPage';
 
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const CourseMaterialsPage = lazy(() => import('./pages/CourseMaterialsPage').then((m) => ({ default: m.CourseMaterialsPage })));
 const HomeworksPage = lazy(() => import('./pages/HomeworksPage').then((m) => ({ default: m.HomeworksPage })));
 const HomeworkDetailPage = lazy(() => import('./pages/HomeworkDetailPage').then((m) => ({ default: m.HomeworkDetailPage })));
 const AdminDoctorsPage = lazy(() => import('./pages/AdminDoctorsPage').then((m) => ({ default: m.AdminDoctorsPage })));
+const AdminCoursesPage = lazy(() => import('./pages/AdminCoursesPage').then((m) => ({ default: m.AdminCoursesPage })));
+const AdminSemestersPage = lazy(() => import('./pages/AdminSemestersPage').then((m) => ({ default: m.AdminSemestersPage })));
+const AdminBatchesPage = lazy(() => import('./pages/AdminBatchesPage').then((m) => ({ default: m.AdminBatchesPage })));
+const AdminDepartmentsPage = lazy(() => import('./pages/AdminDepartmentsPage').then((m) => ({ default: m.AdminDepartmentsPage })));
+const AdminStudentsPage = lazy(() => import('./pages/AdminStudentsPage').then((m) => ({ default: m.AdminStudentsPage })));
 
 const PageSpinner = () => (
   <div className="py-16 flex items-center justify-center">
@@ -35,9 +41,15 @@ const AppRoutes: React.FC = () => {
       <Routes>
         <Route element={<Layout />}>
           <Route path="/" element={<OverviewPage />} />
+          <Route path="/courses" element={<CourseMaterialsPage />} />
           <Route path="/homeworks" element={<HomeworksPage />} />
           <Route path="/homeworks/:id" element={<HomeworkDetailPage />} />
           <Route path="/admin/doctors" element={<AdminDoctorsPage />} />
+          <Route path="/admin/courses" element={<AdminCoursesPage />} />
+          <Route path="/admin/semesters" element={<AdminSemestersPage />} />
+          <Route path="/admin/batches" element={<AdminBatchesPage />} />
+          <Route path="/admin/departments" element={<AdminDepartmentsPage />} />
+          <Route path="/admin/students" element={<AdminStudentsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

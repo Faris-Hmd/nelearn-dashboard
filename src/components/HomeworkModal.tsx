@@ -67,6 +67,39 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [courseDoctors, setCourseDoctors] = useState<{ id: number; full_name: string; title: string | null }[]>([]);
+  const [selectedDoctorId, setSelectedDoctorId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open || !courseId) {
+      setCourseDoctors([]);
+      setSelectedDoctorId(null);
+      return;
+    }
+    let cancelled = false;
+    supabase
+      .from('course_doctors')
+      .select('doctor_id, doctors(id, full_name, title)')
+      .eq('course_id', courseId)
+      .then(({ data }) => {
+        if (cancelled) return;
+        const docs = ((data ?? []) as unknown as { doctor_id: number; doctors: { id: number; full_name: string; title: string | null } | null }[])
+          .map((row) => row.doctors)
+          .filter((d): d is { id: number; full_name: string; title: string | null } => d !== null);
+        setCourseDoctors(docs);
+
+        if (editing?.created_by_doctor_id) {
+          setSelectedDoctorId(editing.created_by_doctor_id);
+        } else if (roleInfo?.doctorId && docs.some((d) => d.id === roleInfo.doctorId)) {
+          setSelectedDoctorId(roleInfo.doctorId);
+        } else {
+          setSelectedDoctorId(docs[0]?.id ?? roleInfo?.doctorId ?? null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, courseId, editing, roleInfo?.doctorId]);
 
   useEffect(() => {
     if (!open) return;
@@ -180,7 +213,9 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
 
       const payload = {
         course_id: courseId,
-        created_by_doctor_id: editing ? editing.created_by_doctor_id : roleInfo?.doctorId ?? null,
+        created_by_doctor_id: editing
+          ? editing.created_by_doctor_id ?? selectedDoctorId
+          : selectedDoctorId ?? roleInfo?.doctorId ?? null,
         title: finalTitle,
         title_ar: titleAr.trim() || null,
         description: description.trim() || null,
@@ -271,6 +306,34 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
                 ))}
               </select>
             </div>
+
+            {courseDoctors.length > 0 && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-[#5F5A54] mb-1">
+                  {t('assignedDoctorLabel')}
+                </label>
+                {courseDoctors.length > 1 && !roleInfo?.doctorId && !editing ? (
+                  <select
+                    value={selectedDoctorId ?? ''}
+                    onChange={(e) => setSelectedDoctorId(Number(e.target.value) || null)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm font-semibold"
+                  >
+                    {courseDoctors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.title ? `${d.title} ${d.full_name}` : d.full_name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2] text-sm font-bold text-[#1A1A1A]">
+                    {(() => {
+                      const doc = courseDoctors.find((d) => d.id === selectedDoctorId) ?? courseDoctors[0];
+                      return doc ? (doc.title ? `${doc.title} ${doc.full_name}` : doc.full_name) : '';
+                    })()}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('titleArLabel')}</label>

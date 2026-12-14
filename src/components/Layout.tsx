@@ -1,8 +1,14 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
+  BookOpen,
+  Building2,
+  CalendarRange,
   ClipboardList,
+  FolderUp,
   Globe,
+  GraduationCap,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -18,9 +24,17 @@ export const Layout: React.FC = () => {
 
   const navItems = [
     { to: '/', label: t('navOverview'), icon: LayoutDashboard, end: true },
+    { to: '/courses', label: t('navCourseMaterials'), icon: FolderUp, end: false },
     { to: '/homeworks', label: t('navHomeworks'), icon: ClipboardList, end: false },
     ...(roleInfo?.role === 'admin'
-      ? [{ to: '/admin/doctors', label: t('navAdminDoctors'), icon: ShieldCheck, end: false }]
+      ? [
+          { to: '/admin/courses', label: t('navAdminCourses'), icon: BookOpen, end: false },
+          { to: '/admin/semesters', label: t('navAdminSemesters'), icon: CalendarRange, end: false },
+          { to: '/admin/batches', label: t('navAdminBatches'), icon: Layers, end: false },
+          { to: '/admin/departments', label: t('navAdminDepartments'), icon: Building2, end: false },
+          { to: '/admin/students', label: t('navAdminStudents'), icon: GraduationCap, end: false },
+          { to: '/admin/doctors', label: t('navAdminDoctors'), icon: ShieldCheck, end: false },
+        ]
       : []),
   ];
 
@@ -28,32 +42,41 @@ export const Layout: React.FC = () => {
     ? `${roleInfo.title} ${roleInfo.fullName}`
     : roleInfo?.fullName ?? '';
 
+  const avatarChar = (roleInfo?.fullName || roleInfo?.email || 'N').trim().charAt(0).toUpperCase();
+
   const SidebarContent = () => (
     <div className="flex flex-col h-full bg-[#1B1B1B] text-white">
-      <div className="px-5 py-5 border-b-[3px] border-[#D08030] flex items-center justify-between">
+      <div className="relative px-4 py-5 border-b-[3px] border-[#D08030] flex items-center justify-center">
         <NelearnLogo size="sm" variant="dark" subtitle={t('portalSubtitle')} />
         <button
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1.5 rounded-lg hover:bg-white/10"
+          className="lg:hidden absolute top-3 end-3 p-1.5 rounded-lg hover:bg-white/10"
           aria-label="Close menu"
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      <div className="px-4 py-4 border-b border-white/10">
-        <div className="rounded-xl bg-white/5 px-3.5 py-2.5 border border-white/10">
-          <p className="text-sm font-bold text-white truncate">{displayName}</p>
-          <div className="flex items-center gap-2 mt-1">
-            <span
-              className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                roleInfo?.role === 'admin'
-                  ? 'bg-[#D08030]/20 text-[#E59F52]'
-                  : 'bg-[#C46339]/25 text-[#F6ECE4]'
+      <div className="px-3.5 py-3 border-b border-white/10">
+        <div className="rounded-xl bg-white/[0.06] px-3 py-2.5 border border-white/10 flex items-center gap-3">
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center text-sm font-extrabold shrink-0 ${
+              roleInfo?.role === 'admin'
+                ? 'bg-[#D08030]/20 text-[#E59F52] border border-[#D08030]/35'
+                : 'bg-[#C46339]/25 text-[#F6ECE4] border border-[#C46339]/40'
+            }`}
+          >
+            {avatarChar}
+          </div>
+          <div className="min-w-0 flex-1 leading-tight">
+            <p
+              className={`text-[11px] font-bold truncate ${
+                roleInfo?.role === 'admin' ? 'text-[#E59F52]' : 'text-[#F0A382]'
               }`}
             >
               {roleInfo?.role === 'admin' ? t('roleAdmin') : t('roleDoctor')}
-            </span>
+            </p>
+            <p className="text-sm font-extrabold text-white truncate mt-0.5">{displayName}</p>
           </div>
         </div>
       </div>
