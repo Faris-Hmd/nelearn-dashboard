@@ -110,6 +110,16 @@ const ar = {
   fileExpired: 'انتهت صلاحية حفظ الملف (180 يوماً) — الدرجة محفوظة.',
   notifyGradedBtn: 'إرسال تنبيه بالنتيجة',
   resendReminderBtn: 'إرسال تنبيه بالواجب للطلاب',
+  loadingData: 'جاري تحميل البيانات...',
+  loadingPreview: 'جاري تحميل المعاينة...',
+  syncing: 'جاري التحديث...',
+  live: 'مباشر',
+  connecting: 'جاري الاتصال...',
+  autoSync: 'تحديث تلقائي',
+  refreshNow: 'تحديث الآن',
+  saving: 'جاري الحفظ...',
+  sending: 'جاري الإرسال...',
+  exporting: 'جاري التصدير...',
 } as const;
 
 export type TKey = keyof typeof ar;
@@ -224,6 +234,16 @@ const en: Record<TKey, string> = {
   fileExpired: 'Submission file expired after 180 days — grade preserved.',
   notifyGradedBtn: 'Notify Graded',
   resendReminderBtn: 'Send Homework Alert',
+  loadingData: 'Loading data...',
+  loadingPreview: 'Loading preview...',
+  syncing: 'Syncing...',
+  live: 'Live',
+  connecting: 'Connecting...',
+  autoSync: 'Auto-sync',
+  refreshNow: 'Refresh now',
+  saving: 'Saving...',
+  sending: 'Sending...',
+  exporting: 'Exporting...',
 };
 
 export const dict: Record<Lang, Record<TKey, string>> = { ar, en };
