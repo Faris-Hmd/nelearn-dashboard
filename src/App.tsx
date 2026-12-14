@@ -1,0 +1,56 @@
+import React, { Suspense, lazy } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { Layout } from './components/Layout';
+import { LoginPage } from './pages/LoginPage';
+
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const HomeworksPage = lazy(() => import('./pages/HomeworksPage').then((m) => ({ default: m.HomeworksPage })));
+const HomeworkDetailPage = lazy(() => import('./pages/HomeworkDetailPage').then((m) => ({ default: m.HomeworkDetailPage })));
+const AdminDoctorsPage = lazy(() => import('./pages/AdminDoctorsPage').then((m) => ({ default: m.AdminDoctorsPage })));
+
+const PageSpinner = () => (
+  <div className="py-16 flex items-center justify-center">
+    <div className="w-8 h-8 rounded-full border-4 border-[#E6DDD2] border-t-[#C46339] animate-spin" />
+  </div>
+);
+
+const AppRoutes: React.FC = () => {
+  const { loading, roleInfo } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAF7F2]">
+        <div className="w-10 h-10 rounded-full border-4 border-[#E6DDD2] border-t-[#C46339] animate-spin" />
+      </div>
+    );
+  }
+
+  if (!roleInfo) {
+    return <LoginPage />;
+  }
+
+  return (
+    <Suspense fallback={<PageSpinner />}>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/homeworks" element={<HomeworksPage />} />
+          <Route path="/homeworks/:id" element={<HomeworkDetailPage />} />
+          <Route path="/admin/doctors" element={<AdminDoctorsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </Suspense>
+  );
+};
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <AppRoutes />
+      </AuthProvider>
+    </BrowserRouter>
+  );
+}

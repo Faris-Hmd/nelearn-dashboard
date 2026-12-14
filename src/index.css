@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+:root {
+  --nl-primary: #1B1B1B;
+  --nl-primary-dark: #111111;
+  --nl-primary-light: #F6ECE4;
+  --nl-brand: #C46339;
+  --nl-terracotta: #D07048;
+  --nl-gold: #D08030;
+  --nl-gold-light: #E59F52;
+  --nl-gold-bg: #FDF3E4;
+  --nl-accent: #00A450;
+  --nl-bg: #FAF7F2;
+  --nl-card: #FFFFFF;
+  --nl-text: #1A1A1A;
+  --nl-text-secondary: #5F5A54;
+  --nl-border: #E6DDD2;
+  --nl-success-bg: #E6F7EE;
+  --nl-danger: #C62828;
+  --nl-danger-bg: #FDECEC;
+}
+
+@layer base {
+  body {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    background-color: var(--nl-bg);
+    color: var(--nl-text);
+    margin: 0;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}

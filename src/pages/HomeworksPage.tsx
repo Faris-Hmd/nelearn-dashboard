@@ -1,0 +1,387 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  Calendar,
+  Edit3,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  Plus,
+  Printer,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { HomeworkModal } from '../components/HomeworkModal';
+import { downloadXlsx, openPrintableReport } from '../lib/exportGrades';
+import { supabase } from '../lib/supabase';
+import type {
+  CourseRow,
+  EnrolledStudentRow,
+  HomeworkGroupMemberRow,
+  HomeworkRow,
+  HomeworkStatus,
+  HomeworkSubmissionRow,
+} from '../lib/types';
+
+export const HomeworksPage: React.FC = () => {
+  const { isRTL, t } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialCourseId = Number(searchParams.get('courseId') || 0);
+
+  const [courses, setCourses] = useState<CourseRow[]>([]);
+  const [homeworks, setHomeworks] = useState<HomeworkRow[]>([]);
+  const [subCounts, setSubCounts] = useState<Record<number, number>>({});
+  const [loading, setLoading] = useState(true);
+
+  const [courseFilter, setCourseFilter] = useState<number>(initialCourseId);
+  const [statusFilter, setStatusFilter] = useState<'all' | HomeworkStatus>('all');
+  const [modalOpen, setModalOpen] = useState(searchParams.get('new') === '1');
+  const [editing, setEditing] = useState<HomeworkRow | null>(null);
+
+  async function loadData() {
+    setLoading(true);
+    const [cRes, hRes, sRes] = await Promise.all([
+      supabase.from('courses').select('id, code, name, name_ar, description, credit_hours').order('code'),
+      supabase.from('homeworks').select('*, courses(id, code, name, name_ar)').order('created_at', { ascending: false }),
+      supabase.from('homework_submissions').select('homework_id'),
+    ]);
+    setCourses((cRes.data ?? []) as CourseRow[]);
+    setHomeworks((hRes.data ?? []) as HomeworkRow[]);
+    const counts: Record<number, number> = {};
+    for (const row of sRes.data ?? []) {
+      const id = (row as { homework_id: number }).homework_id;
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    setSubCounts(counts);
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      setEditing(null);
+      setModalOpen(true);
+      searchParams.delete('new');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const filtered = useMemo(() => {
+    return homeworks.filter((hw) => {
+      if (courseFilter && hw.course_id !== courseFilter) return false;
+      if (statusFilter !== 'all' && hw.status !== statusFilter) return false;
+      return true;
+    });
+  }, [homeworks, courseFilter, statusFilter]);
+
+  async function handleDelete(hw: HomeworkRow) {
+    if (!window.confirm(t('deleteHwConfirm'))) return;
+    await supabase.from('homeworks').delete().eq('id', hw.id);
+    loadData();
+  }
+
+  async function buildCourseMatrix(cId: number) {
+    const course = courses.find((c) => c.id === cId);
+    const courseHws = homeworks
+      .filter((h) => h.course_id === cId)
+      .sort((a, b) => new Date(a.due_at).getTime() - new Date(b.due_at).getTime());
+
+    const { data: targets } = await supabase
+      .from('course_targets')
+      .select('department_id, semester')
+      .eq('course_id', cId);
+
+    const students: EnrolledStudentRow[] = [];
+    const seen = new Set<string>();
+    for (const tg of targets ?? []) {
+      const { data: studs } = await supabase
+        .from('students')
+        .select('student_id, full_name, department_id, semester, status')
+        .eq('department_id', tg.department_id)
+        .eq('semester', tg.semester)
+        .eq('status', 'active');
+      for (const s of (studs ?? []) as EnrolledStudentRow[]) {
+        if (!seen.has(s.student_id)) {
+          seen.add(s.student_id);
+          students.push(s);
+        }
+      }
+    }
+    students.sort((a, b) => a.full_name.localeCompare(b.full_name));
+
+    const hwIds = courseHws.map((h) => h.id);
+    const [{ data: allSubs }, { data: allMems }] = hwIds.length
+      ? await Promise.all([
+          supabase.from('homework_submissions').select('*').in('homework_id', hwIds),
+          supabase.from('homework_group_members').select('*').in('homework_id', hwIds),
+        ])
+      : [{ data: [] }, { data: [] }];
+
+    const subs = (allSubs ?? []) as HomeworkSubmissionRow[];
+    const mems = (allMems ?? []) as HomeworkGroupMemberRow[];
+
+    const headers = [
+      'Student ID',
+      'Full Name',
+      ...courseHws.map((h) => (isRTL ? h.title_ar || h.title : h.title)),
+      'Submission %',
+      'Total Score',
+    ];
+
+    const rows = students.map((st) => {
+      let submittedCount = 0;
+      let totalScore = 0;
+      const cols = courseHws.map((h) => {
+        const mem = mems.find((m) => m.homework_id === h.id && m.student_id === st.student_id);
+        const sub =
+          h.submission_mode === 'group'
+            ? mem
+              ? subs.find((s) => s.homework_id === h.id && s.group_id === mem.group_id)
+              : undefined
+            : subs.find((s) => s.homework_id === h.id && !s.group_id && s.student_id === st.student_id);
+        if (!sub) return '—';
+        submittedCount++;
+        if (h.grading_mode === 'score') {
+          const eff = mem?.score_override != null ? mem.score_override : sub.score;
+          if (eff != null) {
+            totalScore += Number(eff);
+            return eff;
+          }
+          return 'Submitted';
+        }
+        const chk = mem?.checked_override != null ? mem.checked_override : sub.is_checked;
+        return chk == null ? 'Submitted' : chk ? '✓' : '!';
+      });
+      const pct = courseHws.length > 0 ? Math.round((submittedCount / courseHws.length) * 100) : 0;
+      return [st.student_id, st.full_name, ...cols, `${pct}%`, totalScore];
+    });
+
+    return { course, courseHws, headers, rows };
+  }
+
+  async function handleExportCourseMatrix(format: 'csv' | 'pdf') {
+    if (!courseFilter) return;
+    const { course, courseHws, headers, rows } = await buildCourseMatrix(courseFilter);
+    if (!course) return;
+    if (format === 'csv') {
+      downloadXlsx({
+        filename: `${course.code}_all_homeworks_matrix.xlsx`,
+        sheetName: `${course.code}_Grades`,
+        headers,
+        rows,
+        isRTL,
+      });
+    } else {
+      openPrintableReport({
+        title: `${course.code} — ${isRTL ? course.name_ar || course.name : course.name}`,
+        subtitle: `${courseHws.length} ${t('navHomeworks')}`,
+        stats: [
+          { label: t('navHomeworks'), value: courseHws.length },
+          { label: t('submissionsLabel'), value: rows.length },
+        ],
+        headers,
+        rows,
+        isRTL,
+      });
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navHomeworks')}</h1>
+        <button
+          onClick={() => {
+            setEditing(null);
+            setModalOpen(true);
+          }}
+          disabled={courses.length === 0}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold shadow-sm cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          {t('createHomework')}
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="bg-white rounded-2xl border border-[#E6DDD2] p-4 flex flex-wrap items-center gap-3">
+        <select
+          value={courseFilter}
+          onChange={(e) => setCourseFilter(Number(e.target.value))}
+          className="px-3.5 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm font-bold"
+        >
+          <option value={0}>{t('allCourses')}</option>
+          {courses.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.code} — {isRTL ? c.name_ar || c.name : c.name}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex flex-wrap gap-1.5">
+          {(['all', 'published', 'draft', 'closed'] as const).map((st) => (
+            <button
+              key={st}
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                statusFilter === st
+                  ? 'bg-[#1B1B1B] text-white'
+                  : 'bg-[#FAF7F2] text-[#5F5A54] hover:bg-[#F6ECE4]'
+              }`}
+            >
+              {st === 'all'
+                ? t('statusAll')
+                : st === 'published'
+                  ? t('statusPublished')
+                  : st === 'draft'
+                    ? t('statusDraft')
+                    : t('statusClosed')}
+            </button>
+          ))}
+        </div>
+
+        {courseFilter > 0 && (
+          <div className="ms-auto flex items-center gap-2">
+            <button
+              onClick={() => handleExportCourseMatrix('csv')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#00A450]" />
+              {t('exportCsv')}
+            </button>
+            <button
+              onClick={() => handleExportCourseMatrix('pdf')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B1B1B] text-white text-xs font-bold cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#E59F52]" />
+              {t('exportPdf')}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* List */}
+      {loading ? (
+        <div className="bg-white rounded-2xl border border-[#E6DDD2] p-10 text-center text-sm text-[#5F5A54]">
+          ...
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-[#E6DDD2] p-12 text-center space-y-2">
+          <FolderOpen className="w-10 h-10 text-[#5F5A54]/60 mx-auto" />
+          <p className="text-sm font-bold text-[#5F5A54]">{t('noHomeworks')}</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {filtered.map((hw) => {
+            const count = subCounts[hw.id] ?? 0;
+            const pastDue = new Date(hw.due_at).getTime() < Date.now();
+            return (
+              <div
+                key={hw.id}
+                className="bg-white rounded-2xl border border-[#E6DDD2] p-5 flex flex-col justify-between gap-4 hover:border-[#D08030] transition-colors"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FDF3E4] text-[#D08030]">
+                        {hw.courses?.code}
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                          hw.status === 'published'
+                            ? 'bg-[#E6F7EE] text-[#00A450]'
+                            : hw.status === 'draft'
+                              ? 'bg-[#FFF4E0] text-[#8D5500]'
+                              : 'bg-[#FDECEC] text-[#C62828]'
+                        }`}
+                      >
+                        {hw.status === 'published'
+                          ? t('statusPublished')
+                          : hw.status === 'draft'
+                            ? t('statusDraft')
+                            : t('statusClosed')}
+                      </span>
+                      {hw.submission_mode === 'group' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#F6ECE4] text-[#C46339]">
+                          <Users className="w-3 h-3" />
+                          {t('modeGroup')} ({hw.min_group_size}-{hw.max_group_size})
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => {
+                          setEditing(hw);
+                          setModalOpen(true);
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-[#FAF7F2] text-[#5F5A54] cursor-pointer"
+                        title={t('editHomework')}
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(hw)}
+                        className="p-1.5 rounded-lg hover:bg-[#FDECEC] text-[#C62828] cursor-pointer"
+                        title={t('deleteHw')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <h3 className="text-base font-extrabold text-[#1A1A1A]">
+                    {isRTL ? hw.title_ar || hw.title : hw.title}
+                  </h3>
+
+                  {hw.description && (
+                    <p className="text-xs text-[#5F5A54] line-clamp-2">{hw.description}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[#5F5A54] pt-1">
+                    <span className={`inline-flex items-center gap-1 ${pastDue ? 'text-[#C62828]' : ''}`}>
+                      <Calendar className="w-3.5 h-3.5" />
+                      {new Date(hw.due_at).toLocaleString(isRTL ? 'ar-EG' : 'en-US', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <FileText className="w-3.5 h-3.5" />
+                      {hw.allowed_extensions.join(', ').toUpperCase()} · ≤ {hw.max_size_mb} MB
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-[#E6DDD2] flex items-center justify-between gap-3">
+                  <span className="text-xs font-extrabold text-[#1A1A1A]">
+                    {count} {hw.submission_mode === 'group' ? t('teamsLabel') : t('submissionsLabel')}
+                  </span>
+                  <Link
+                    to={`/homeworks/${hw.id}`}
+                    className="px-3.5 py-2 rounded-xl bg-[#1B1B1B] hover:bg-[#333] text-white text-xs font-bold transition-colors"
+                  >
+                    {t('openGrading')}
+                  </Link>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <HomeworkModal
+        open={modalOpen}
+        courses={courses}
+        initialCourseId={courseFilter || undefined}
+        editing={editing}
+        onClose={() => setModalOpen(false)}
+        onSaved={loadData}
+      />
+    </div>
+  );
+};

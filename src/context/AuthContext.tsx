@@ -1,0 +1,154 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { supabase } from '../lib/supabase';
+import { dict, type TKey } from '../lib/i18n';
+import type { AuthRoleInfo, Lang } from '../lib/types';
+
+interface AuthContextValue {
+  loading: boolean;
+  roleInfo: AuthRoleInfo | null;
+  authError: string | null;
+  lang: Lang;
+  isRTL: boolean;
+  t: (key: TKey) => string;
+  toggleLang: () => void;
+  signIn: (email: string, password: string) => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [loading, setLoading] = useState(true);
+  const [roleInfo, setRoleInfo] = useState<AuthRoleInfo | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = localStorage.getItem('nelearn_dash_lang');
+    return saved === 'en' ? 'en' : 'ar';
+  });
+
+  const isRTL = lang === 'ar';
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = isRTL ? 'rtl' : 'ltr';
+    localStorage.setItem('nelearn_dash_lang', lang);
+  }, [lang, isRTL]);
+
+  async function resolveRole(userId: string, email: string) {
+    setAuthError(null);
+    const { data: adminRow } = await supabase
+      .from('admins')
+      .select('full_name, role')
+      .eq('auth_user_id', userId)
+      .maybeSingle();
+
+    if (adminRow) {
+      setRoleInfo({
+        role: 'admin',
+        doctorId: null,
+        fullName: adminRow.full_name,
+        title: null,
+        email,
+      });
+      setLoading(false);
+      return;
+    }
+
+    const { data: docRow } = await supabase
+      .from('doctors')
+      .select('id, full_name, title, is_active')
+      .eq('auth_user_id', userId)
+      .maybeSingle();
+
+    if (docRow && docRow.is_active) {
+      setRoleInfo({
+        role: 'doctor',
+        doctorId: docRow.id,
+        fullName: docRow.full_name,
+        title: docRow.title,
+        email,
+      });
+      setLoading(false);
+      return;
+    }
+
+    const { data: studRow } = await supabase
+      .from('students')
+      .select('student_id')
+      .eq('auth_user_id', userId)
+      .maybeSingle();
+
+    await supabase.auth.signOut();
+    setRoleInfo(null);
+    setAuthError(
+      studRow ? dict[lang].studentBlockedMsg : dict[lang].noRoleMsg,
+    );
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const user = data.session?.user;
+      if (!user) {
+        setRoleInfo(null);
+        setLoading(false);
+      } else {
+        resolveRole(user.id, user.email || '');
+      }
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      if (!session?.user) {
+        setRoleInfo(null);
+        setLoading(false);
+      } else {
+        setLoading(true);
+        resolveRole(session.user.id, session.user.email || '');
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  async function signIn(email: string, password: string) {
+    setAuthError(null);
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) throw error;
+  }
+
+  async function signOut() {
+    await supabase.auth.signOut();
+    setRoleInfo(null);
+  }
+
+  function toggleLang() {
+    setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+  }
+
+  function t(key: TKey): string {
+    return dict[lang][key] ?? dict.en[key];
+  }
+
+  return (
+    <AuthContext.Provider
+      value={{ loading, roleInfo, authError, lang, isRTL, t, toggleLang, signIn, signOut }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+};
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+  return ctx;
+}
