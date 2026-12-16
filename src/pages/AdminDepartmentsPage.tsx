@@ -1,11 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   Building2,
   Edit3,
-  GraduationCap,
   Loader2,
   Plus,
   ShieldAlert,
@@ -18,31 +15,40 @@ import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { StatCard } from '../components/StatCard';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
+import { getCached, invalidateCache, setCached } from '../lib/queryCache';
 import {
-  fetchDepartmentBatchCounts,
   fetchDepartmentSummaryCounts,
   type DepartmentSummaryCount,
 } from '../lib/stats';
 import { supabase } from '../lib/supabase';
-import type { BatchRow, DepartmentRow } from '../lib/types';
+import type { CohortRow, DepartmentRow } from '../lib/types';
+
+const DEPTS_CACHE_KEY = 'departments:all';
+
+interface DeptsCachePayload {
+  departments: DepartmentRow[];
+  cohorts: CohortRow[];
+  summaryMap: Map<number, DepartmentSummaryCount>;
+}
 
 const ADMIN_DEPTS_TABLES = [
   { table: 'departments' },
   { table: 'students' },
   { table: 'course_targets' },
-  { table: 'batches' },
+  { table: 'cohorts' },
 ];
 
 export const AdminDepartmentsPage: React.FC = () => {
   const { roleInfo, isRTL, t } = useAuth();
-  const [departments, setDepartments] = useState<DepartmentRow[]>([]);
-  const [batches, setBatches] = useState<BatchRow[]>([]);
-  const [summaryMap, setSummaryMap] = useState<Map<number, DepartmentSummaryCount>>(new Map());
-  const [selectedPieDeptId, setSelectedPieDeptId] = useState<number>(0);
-  const [deptBatchCounts, setDeptBatchCounts] = useState<Map<number, number>>(new Map());
-
-  const [searchParams, setSearchParams] = useSearchParams();
-  const onlyEmpty = searchParams.get('filter') === 'empty';
+  const initialCache = useMemo(() => getCached<DeptsCachePayload>(DEPTS_CACHE_KEY), []);
+  const [departments, setDepartments] = useState<DepartmentRow[]>(() => initialCache?.data.departments ?? []);
+  const [cohorts, setCohorts] = useState<CohortRow[]>(() => initialCache?.data.cohorts ?? []);
+  const [summaryMap, setSummaryMap] = useState<Map<number, DepartmentSummaryCount>>(
+    () => initialCache?.data.summaryMap ?? new Map(),
+  );
+  const [selectedPieDeptId, setSelectedPieDeptId] = useState<number>(
+    () => initialCache?.data.departments[0]?.id ?? 0,
+  );
 
   // Add / Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -59,66 +65,56 @@ export const AdminDepartmentsPage: React.FC = () => {
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [dRes, bRes, sumMap] = await Promise.all([
+    const cached = getCached<DeptsCachePayload>(DEPTS_CACHE_KEY);
+    if (cached?.fresh) {
+      setDepartments(cached.data.departments);
+      setCohorts(cached.data.cohorts);
+      setSummaryMap(cached.data.summaryMap);
+      setSelectedPieDeptId((prev) =>
+        prev && cached.data.departments.some((d) => d.id === prev) ? prev : cached.data.departments[0]?.id ?? 0,
+      );
+      return;
+    }
+    const [dRes, cohRes, sumMap] = await Promise.all([
       supabase.from('departments').select('id, code, name_en, name_ar').order('id'),
-      supabase.from('batches').select('*').order('entry_year', { ascending: false }),
+      supabase.from('cohorts').select('id, department_id, semester, student_count, target_active_days').order('semester'),
       fetchDepartmentSummaryCounts(),
     ]);
+    const nextDepts = dRes.data ? (dRes.data as DepartmentRow[]) : departments;
+    const nextCohorts = cohRes.data ? (cohRes.data as CohortRow[]) : cohorts;
     if (dRes.data) {
-      const list = dRes.data as DepartmentRow[];
-      setDepartments(list);
-      setSelectedPieDeptId((prev) => (prev && list.some((d) => d.id === prev) ? prev : list[0]?.id ?? 0));
+      setDepartments(nextDepts);
+      setSelectedPieDeptId((prev) => (prev && nextDepts.some((d) => d.id === prev) ? prev : nextDepts[0]?.id ?? 0));
     }
-    if (bRes.data) setBatches(bRes.data as BatchRow[]);
+    if (cohRes.data) setCohorts(nextCohorts);
     setSummaryMap(sumMap);
-  }, []);
+    setCached<DeptsCachePayload>(DEPTS_CACHE_KEY, {
+      departments: nextDepts,
+      cohorts: nextCohorts,
+      summaryMap: sumMap,
+    });
+  }, [departments, cohorts]);
 
   const { loading, refreshing, refreshNow } = useRealtimeSync({
     channelKey: 'admin-departments-live',
     tables: ADMIN_DEPTS_TABLES,
     onLoad: loadAll,
+    onRealtimeChange: () => invalidateCache('departments:'),
     enabled: roleInfo?.role === 'admin',
+    initialSilent: Boolean(initialCache),
+    periodicRefreshMs: 30_000,
   });
 
-  useEffect(() => {
-    if (roleInfo?.role !== 'admin' || !selectedPieDeptId) return;
-    let cancelled = false;
-    fetchDepartmentBatchCounts(selectedPieDeptId).then((map) => {
-      if (!cancelled) setDeptBatchCounts(map);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [roleInfo?.role, selectedPieDeptId, departments, summaryMap]);
-
-  const stats = useMemo(() => {
-    let totalStudents = 0;
-    let emptyCount = 0;
-    for (const d of departments) {
-      const sc = summaryMap.get(d.id)?.student_count ?? 0;
-      totalStudents += sc;
-      if (sc === 0) emptyCount += 1;
-    }
-    return {
-      totalDepts: departments.length,
-      totalStudents,
-      emptyCount,
-    };
-  }, [departments, summaryMap]);
-
-  const filteredDepts = useMemo(() => {
-    if (!onlyEmpty) return departments;
-    return departments.filter((d) => (summaryMap.get(d.id)?.student_count ?? 0) === 0);
-  }, [departments, summaryMap, onlyEmpty]);
+  const filteredDepts = departments;
 
   const deptPieItems = useMemo(
     () =>
-      batches.map((b) => ({
-        id: b.id,
-        label: b.name,
-        count: deptBatchCounts.get(b.id) ?? 0,
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((sem) => ({
+        id: sem,
+        label: `${t('semesterLabel')} ${sem}`,
+        count: cohorts.find((c) => c.department_id === selectedPieDeptId && c.semester === sem)?.student_count ?? 0,
       })),
-    [batches, deptBatchCounts],
+    [cohorts, selectedPieDeptId, t],
   );
 
   if (roleInfo?.role !== 'admin') {
@@ -173,6 +169,8 @@ export const AdminDepartmentsPage: React.FC = () => {
         if (error) throw error;
       }
       setModalOpen(false);
+      invalidateCache('departments:');
+      invalidateCache('overview:');
       await refreshNow();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Failed to save department');
@@ -189,6 +187,8 @@ export const AdminDepartmentsPage: React.FC = () => {
       const { error } = await supabase.from('departments').delete().eq('id', deleteTarget.id);
       if (error) throw error;
       setDeleteTarget(null);
+      invalidateCache('departments:');
+      invalidateCache('overview:');
       await refreshNow();
     } catch (e2) {
       setDeleteErr(e2 instanceof Error ? e2.message : 'Failed to delete department');
@@ -226,115 +226,45 @@ export const AdminDepartmentsPage: React.FC = () => {
     <div className="space-y-5">
       <LoadingBar active={loading || refreshing || busy || deleteBusy} />
 
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
+      <div className="flex items-start sm:items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A]">{t('departmentsAdminTitle')}</h1>
-          <p className="text-xs text-[#5F5A54] mt-1">{t('departmentsAdminSub')}</p>
+          <p className="hidden sm:block text-xs text-[#5F5A54] mt-1">{t('departmentsAdminSub')}</p>
         </div>
         <button
           onClick={openAddModal}
-          className="inline-flex items-center justify-center gap-2 w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold cursor-pointer shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold cursor-pointer shrink-0 whitespace-nowrap"
         >
           <Plus className="w-4 h-4" />
           {t('addDepartmentBtn')}
         </button>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      {/* Stats Card */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <StatCard
           icon={Building2}
           iconClassName="bg-[#FDF3E4] text-[#D08030]"
           label={t('totalDepartmentsStat')}
-          value={stats.totalDepts}
+          value={departments.length}
           loading={loading}
-          onClick={() => setSearchParams({}, { replace: true })}
-        />
-        <StatCard
-          icon={GraduationCap}
-          iconClassName="bg-[#EEF2FF] text-[#2563EB]"
-          label={t('totalStudentsStat')}
-          value={stats.totalStudents}
-          loading={loading}
-        />
-        <StatCard
-          icon={AlertCircle}
-          iconClassName="bg-[#F6ECE4] text-[#C46339]"
-          label={t('emptyDepartmentsStat')}
-          value={stats.emptyCount}
-          hint={onlyEmpty ? t('clearFilterBtn') : t('clickToShowHint')}
-          loading={loading}
-          active={onlyEmpty}
-          className="col-span-2 sm:col-span-1"
-          onClick={() => setSearchParams(onlyEmpty ? {} : { filter: 'empty' }, { replace: true })}
         />
       </div>
 
-      {onlyEmpty && (
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F6ECE4] border border-[#C46339]/30 px-3.5 py-2 text-xs font-bold text-[#C46339]">
-          <span>{t('emptyDepartmentsStat')}</span>
-          <button
-            type="button"
-            onClick={() => setSearchParams({}, { replace: true })}
-            className="underline cursor-pointer"
-          >
-            {t('clearFilterBtn')}
-          </button>
-        </div>
-      )}
-
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
         {/* Departments List */}
-        <div className="xl:col-span-7 bg-white rounded-2xl border border-[#E6DDD2]">
-        {/* Mobile card list */}
-        <div className="md:hidden divide-y divide-[#E6DDD2]">
-          {loading ? (
-            <div className="px-4 py-10 text-center">
-              <LoadingSpinner size="md" label={t('loadingData')} />
-            </div>
-          ) : filteredDepts.length === 0 ? (
-            <div className="px-4 py-10 text-center space-y-2">
-              <Building2 className="w-8 h-8 text-[#5F5A54]/60 mx-auto" />
-              <p className="text-xs font-bold text-[#5F5A54]">{t('noDepartmentsYet')}</p>
-            </div>
-          ) : (
-            filteredDepts.map((d) => {
-              const s = summaryMap.get(d.id) ?? { student_count: 0, course_count: 0 };
-              return (
-                <div key={d.id} className="px-4 py-4 flex items-center gap-2.5">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold text-sm text-[#1A1A1A] truncate">
-                      {isRTL ? d.name_ar || d.name_en : d.name_en}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EEF2FF] text-[#2563EB] shrink-0">
-                      {s.student_count} {t('studentsCountLabel')}
-                    </span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FDF3E4] text-[#D08030] shrink-0">
-                      {s.course_count} {t('totalCoursesStat')}
-                    </span>
-                  </div>
-                  <div className="shrink-0">{renderActions(d)}</div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Desktop table */}
-        <div className="hidden md:block">
-          <table className="w-full text-sm">
-            <thead className="bg-[#F3EAE0] border-b border-[#E6DDD2] text-xs font-extrabold text-[#5F5A54]">
+        <div className="xl:col-span-7">
+          <table className="w-full text-sm border-separate border-spacing-0">
+            <thead className="bg-[#C46339] text-xs font-extrabold text-white">
               <tr>
-                <th className="px-4 py-3 text-start first:rounded-ss-2xl">{t('departmentLabel')}</th>
-                <th className="px-4 py-3 text-start">{t('deptCodeLabel')}</th>
-                <th className="px-4 py-3 text-start">{t('studentsCountLabel')}</th>
-                <th className="px-4 py-3 text-start">{t('totalCoursesStat')}</th>
-                <th className="px-4 py-3 text-end last:rounded-se-2xl">{t('actionsColHeader')}</th>
+                <th className="sticky top-[60px] z-20 bg-[#C46339] whitespace-nowrap px-3 sm:px-4 py-3 text-start">{t('departmentLabel')}</th>
+                <th className="sticky top-[60px] z-20 bg-[#C46339] whitespace-nowrap hidden md:table-cell px-4 py-3 text-start">{t('deptCodeLabel')}</th>
+                <th className="sticky top-[60px] z-20 bg-[#C46339] whitespace-nowrap px-3 sm:px-4 py-3 text-start">{t('studentsCountLabel')}</th>
+                <th className="sticky top-[60px] z-20 bg-[#C46339] whitespace-nowrap hidden sm:table-cell px-4 py-3 text-start">{t('totalCoursesStat')}</th>
+                <th className="sticky top-[60px] z-20 bg-[#C46339] whitespace-nowrap px-3 sm:px-4 py-3 text-end">{t('actionsColHeader')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E6DDD2]">
+            <tbody className="bg-white [&_td]:border-b [&_td]:border-[#E6DDD2] [&_tr>td:first-child]:border-s [&_tr>td:last-child]:border-e [&_tr:last-child>td:first-child]:rounded-es-2xl [&_tr:last-child>td:last-child]:rounded-ee-2xl">
               {loading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center">
@@ -352,30 +282,29 @@ export const AdminDepartmentsPage: React.FC = () => {
                   const s = summaryMap.get(d.id) ?? { student_count: 0, course_count: 0 };
                   return (
                     <tr key={d.id} className="hover:bg-[#FAF7F2]/60">
-                      <td className="px-4 py-3 font-bold text-[#1A1A1A]">
+                      <td className="px-3 sm:px-4 py-3 font-bold text-[#1A1A1A]">
                         {isRTL ? d.name_ar || d.name_en : d.name_en}
                       </td>
-                      <td className="px-4 py-3 text-xs font-bold text-[#5F5A54]">
+                      <td className="hidden md:table-cell px-4 py-3 text-xs font-bold text-[#5F5A54]">
                         <span dir="ltr">{d.code}</span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 sm:px-4 py-3">
                         <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#EEF2FF] text-[#2563EB]">
                           {s.student_count}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="hidden sm:table-cell px-4 py-3">
                         <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FDF3E4] text-[#D08030]">
                           {s.course_count}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-end">{renderActions(d)}</td>
+                      <td className="px-3 sm:px-4 py-3 text-end">{renderActions(d)}</td>
                     </tr>
                   );
                 })
               )}
             </tbody>
           </table>
-        </div>
         </div>
 
         {/* Department Student Distribution Pie Chart */}

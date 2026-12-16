@@ -1,7 +1,10 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowRightLeft,
+  CheckCircle2,
+  ChevronDown,
   Edit3,
   GraduationCap,
   KeyRound,
@@ -17,32 +20,75 @@ import {
 } from 'lucide-react';
 import { ActionMenu } from '../components/ActionMenu';
 import { CopyBadge } from '../components/CopyBadge';
+import { InfoPopover } from '../components/InfoPopover';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
+import { MoveCohortModal } from '../components/MoveCohortModal';
 import { StatCard } from '../components/StatCard';
+import { StatusDotTooltip } from '../components/StatusDotTooltip';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
+import { getCached, invalidateCache, setCached } from '../lib/queryCache';
 import { callEdgeFunction, supabase } from '../lib/supabase';
-import type { BatchRow, DepartmentRow, StudentAdminRow } from '../lib/types';
+import type { DepartmentRow, StudentAdminRow } from '../lib/types';
 
-const ADMIN_STUDENTS_TABLES = [
-  { table: 'students' },
-  { table: 'batches' },
-];
+const ADMIN_STUDENTS_TABLES = [{ table: 'students' }, { table: 'cohort_subgroups' }];
+const SEMESTERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+interface StudentsCachePayload {
+  students: StudentAdminRow[];
+  departments: DepartmentRow[];
+  subgroupCodeById: Map<number, string>;
+  deptBuckets: Array<{ semester: number; entry_year: number; student_count: number }>;
+  overallCount: number | null;
+  deptCount: number | null;
+}
 
 export const AdminStudentsPage: React.FC = () => {
   const { roleInfo, isRTL, t } = useAuth();
-  const [students, setStudents] = useState<StudentAdminRow[]>([]);
-  const [batches, setBatches] = useState<BatchRow[]>([]);
-  const [departments, setDepartments] = useState<DepartmentRow[]>([]);
-  const [overallCount, setOverallCount] = useState<number | null>(null);
-  const [deptCount, setDeptCount] = useState<number | null>(null);
-  const [batchCount, setBatchCount] = useState<number | null>(null);
 
   // Filters (scoped to one department at a time, synced with URL)
   const [searchParams, setSearchParams] = useSearchParams();
   const search = searchParams.get('q') ?? '';
-  const batchFilter = searchParams.get('batch') ?? 'all';
+  const semFilter = searchParams.get('sem') ?? 'all';
+  const yearFilter = searchParams.get('year') ?? 'all';
+  const groupFilter = searchParams.get('group') ?? 'all';
   const deptFilter = Number(searchParams.get('dept')) || 1;
+  const isGlobalSearch = search.trim().length > 0;
+
+  // Cache per department (or per global search query) so switching sem/year/group is 0ms instant
+  const cacheKey = isGlobalSearch ? `students:q=${search.trim()}` : `students:dept=${deptFilter}`;
+  const initialCache = useMemo(() => getCached<StudentsCachePayload>(cacheKey), []);
+
+  const [students, setStudents] = useState<StudentAdminRow[]>(() => initialCache?.data.students ?? []);
+  const [departments, setDepartments] = useState<DepartmentRow[]>(() => initialCache?.data.departments ?? []);
+  const [subgroupCodeById, setSubgroupCodeById] = useState<Map<number, string>>(
+    () => initialCache?.data.subgroupCodeById ?? new Map(),
+  );
+  const [deptBuckets, setDeptBuckets] = useState<
+    Array<{ semester: number; entry_year: number; student_count: number }>
+  >(() => initialCache?.data.deptBuckets ?? []);
+  const [overallCount, setOverallCount] = useState<number | null>(() => initialCache?.data.overallCount ?? null);
+  const [deptCount, setDeptCount] = useState<number | null>(() => initialCache?.data.deptCount ?? null);
+
+  const [searchInput, setSearchInput] = useState(search);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setCollapsedGroups(new Set());
+  }, [deptFilter, semFilter, yearFilter, groupFilter, search]);
+
+  const toggleGroupCollapsed = useCallback((key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setSearchInput(search);
+  }, [search]);
 
   const updateFilterParam = useCallback(
     (key: string, value: string | null) => {
@@ -59,13 +105,44 @@ export const AdminStudentsPage: React.FC = () => {
     [setSearchParams],
   );
 
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === search.trim()) return;
+    const timer = window.setTimeout(() => {
+      updateFilterParam('q', trimmed || null);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, search, updateFilterParam]);
+
+  const isDebouncingSearch = searchInput.trim() !== search.trim();
+
+  const applyStudentCohortFilter = useCallback(
+    (s: StudentAdminRow) => {
+      setSearchInput('');
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('q');
+          next.set('dept', String(s.department_id));
+          next.set('sem', String(s.semester));
+          if (s.entry_year) next.set('year', String(s.entry_year));
+          else next.delete('year');
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
   // Add / Edit Student Modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<StudentAdminRow | null>(null);
   const [studentId, setStudentId] = useState('');
   const [fullName, setFullName] = useState('');
   const [studentDeptId, setStudentDeptId] = useState<number>(1);
-  const [batchId, setBatchId] = useState<number>(0);
+  const [studentSemester, setStudentSemester] = useState<number>(1);
+  const [entryYear, setEntryYear] = useState<number>(new Date().getFullYear());
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -80,49 +157,121 @@ export const AdminStudentsPage: React.FC = () => {
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [moveSuccessMsg, setMoveSuccessMsg] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const selectedBatchId = batchFilter !== 'all' ? Number(batchFilter) : null;
+    const cached = getCached<StudentsCachePayload>(cacheKey);
+    if (cached?.fresh) {
+      setStudents(cached.data.students);
+      setDepartments(cached.data.departments);
+      setSubgroupCodeById(cached.data.subgroupCodeById);
+      setDeptBuckets(cached.data.deptBuckets);
+      setOverallCount(cached.data.overallCount);
+      setDeptCount(cached.data.deptCount);
+      return;
+    }
+
+    const trimmedSearch = search.trim();
     let studentQuery = supabase
       .from('students')
-      .select('student_id, auth_user_id, full_name, department_id, semester, batch_id, google_email, status, created_at')
-      .eq('department_id', deptFilter)
+      .select('student_id, auth_user_id, full_name, department_id, semester, entry_year, subgroup_id, google_email, status, created_at')
+      .neq('status', 'graduated')
       .order('student_id');
-    if (selectedBatchId) {
-      studentQuery = studentQuery.eq('batch_id', selectedBatchId);
+
+    if (trimmedSearch.length > 0) {
+      const safeQ = trimmedSearch.replace(/[,()%]/g, ' ').trim();
+      studentQuery = studentQuery
+        .or(`full_name.ilike.%${safeQ}%,student_id.ilike.%${safeQ}%,google_email.ilike.%${safeQ}%`)
+        .limit(100);
+    } else {
+      studentQuery = studentQuery.eq('department_id', deptFilter);
     }
 
-    const [sRes, bRes, dRes, overallRes, deptCountRes, batchCountRes] = await Promise.all([
+    const [sRes, dRes, sgRes, yearsRes, overallRes] = await Promise.all([
       studentQuery,
-      supabase.from('batches').select('*').order('entry_year', { ascending: false }),
       supabase.from('departments').select('id, code, name_en, name_ar').order('id'),
-      supabase.from('students').select('student_id', { count: 'exact', head: true }),
-      supabase.from('students').select('student_id', { count: 'exact', head: true }).eq('department_id', deptFilter),
-      selectedBatchId
-        ? supabase.from('students').select('student_id', { count: 'exact', head: true }).eq('batch_id', selectedBatchId)
-        : Promise.resolve({ count: null }),
+      supabase.from('cohort_subgroups').select('id, code'),
+      supabase.rpc('get_cohort_entry_year_counts', { p_department_id: deptFilter }),
+      supabase.from('students').select('student_id', { count: 'exact', head: true }).neq('status', 'graduated'),
     ]);
-    if (sRes.data) setStudents(sRes.data as StudentAdminRow[]);
-    if (bRes.data) setBatches(bRes.data as BatchRow[]);
-    if (overallRes.count != null) setOverallCount(overallRes.count);
-    if (deptCountRes.count != null) setDeptCount(deptCountRes.count);
-    setBatchCount(selectedBatchId ? (batchCountRes.count ?? 0) : null);
 
+    const nextStudents = (sRes.data ?? []) as StudentAdminRow[];
+    const nextSgMap = new Map<number, string>();
+    for (const r of (sgRes.data ?? []) as Array<{ id: number; code: string }>) {
+      nextSgMap.set(r.id, r.code);
+    }
+    const nextBuckets = (
+      (yearsRes.data ?? []) as Array<{
+        semester: number;
+        entry_year: number | null;
+        student_count: number;
+      }>
+    )
+      .filter((r) => typeof r.entry_year === 'number' && r.entry_year > 0 && r.student_count > 0)
+      .map((r) => ({
+        semester: r.semester,
+        entry_year: r.entry_year as number,
+        student_count: r.student_count,
+      }));
+    const nextOverall = overallRes.count ?? overallCount;
+    const nextDeptCount =
+      trimmedSearch.length === 0
+        ? nextStudents.length
+        : nextBuckets.reduce((sum, b) => sum + b.student_count, 0);
+    const nextDepts = (dRes.data ?? []) as DepartmentRow[];
+
+    setStudents(nextStudents);
+    setSubgroupCodeById(nextSgMap);
+    setDeptBuckets(nextBuckets);
+    if (overallRes.count != null) setOverallCount(overallRes.count);
+    setDeptCount(nextDeptCount);
     if (dRes.data) {
-      const depts = dRes.data as DepartmentRow[];
-      setDepartments(depts);
-      if (depts.length > 0 && !depts.some((d) => d.id === deptFilter)) {
-        updateFilterParam('dept', String(depts[0].id));
+      setDepartments(nextDepts);
+      if (nextDepts.length > 0 && !nextDepts.some((d) => d.id === deptFilter)) {
+        updateFilterParam('dept', String(nextDepts[0].id));
       }
     }
-  }, [deptFilter, batchFilter, updateFilterParam]);
+
+    setCached<StudentsCachePayload>(cacheKey, {
+      students: nextStudents,
+      departments: nextDepts,
+      subgroupCodeById: nextSgMap,
+      deptBuckets: nextBuckets,
+      overallCount: nextOverall,
+      deptCount: nextDeptCount,
+    });
+  }, [cacheKey, deptFilter, search, overallCount, updateFilterParam]);
 
   const { loading, refreshing, refreshNow } = useRealtimeSync({
-    channelKey: `admin-students-dept-${deptFilter}-batch-${batchFilter}`,
+    channelKey: 'admin-students-live',
     tables: ADMIN_STUDENTS_TABLES,
     onLoad: loadAll,
+    onRealtimeChange: () => invalidateCache('students:'),
     enabled: roleInfo?.role === 'admin',
+    initialSilent: Boolean(initialCache),
+    periodicRefreshMs: 30_000,
   });
+
+  const didMountFiltersRef = useRef(false);
+  useEffect(() => {
+    if (!didMountFiltersRef.current) {
+      didMountFiltersRef.current = true;
+      return;
+    }
+    if (roleInfo?.role !== 'admin') return;
+    const cached = getCached<StudentsCachePayload>(cacheKey);
+    if (cached) {
+      setStudents(cached.data.students);
+      setDepartments(cached.data.departments);
+      setSubgroupCodeById(cached.data.subgroupCodeById);
+      setDeptBuckets(cached.data.deptBuckets);
+      setOverallCount(cached.data.overallCount);
+      setDeptCount(cached.data.deptCount);
+      if (cached.fresh) return;
+    }
+    void refreshNow();
+  }, [cacheKey, roleInfo?.role, refreshNow]);
 
   const deptById = useMemo(() => {
     const m = new Map<number, DepartmentRow>();
@@ -130,24 +279,113 @@ export const AdminStudentsPage: React.FC = () => {
     return m;
   }, [departments]);
 
-  const batchById = useMemo(() => {
-    const m = new Map<number, BatchRow>();
-    for (const b of batches) m.set(b.id, b);
-    return m;
-  }, [batches]);
+  const availableSemesters = useMemo(() => {
+    const set = new Set<number>();
+    for (const b of deptBuckets) {
+      set.add(b.semester);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [deptBuckets]);
 
-  const deptBatches = batches;
+  const availableYears = useMemo(() => {
+    if (semFilter === 'all') return [];
+    const selectedSem = Number(semFilter);
+    const set = new Set<number>();
+    for (const b of deptBuckets) {
+      if (b.semester !== selectedSem) continue;
+      set.add(b.entry_year);
+    }
+    return Array.from(set).sort((a, b) => b - a);
+  }, [deptBuckets, semFilter]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+  const isFetching = loading && students.length === 0;
+  const isYearAutoLocked = !isGlobalSearch && semFilter !== 'all' && availableYears.length === 1;
+  const isYearDisabled = isFetching || semFilter === 'all' || availableYears.length <= 1;
+
+  const studentsMatchingSemYear = useMemo(() => {
+    if (isGlobalSearch) return students;
+    const selectedSem = semFilter !== 'all' ? Number(semFilter) : null;
+    const selectedYear = yearFilter !== 'all' ? Number(yearFilter) : null;
+    if (!selectedSem && !selectedYear) return students;
     return students.filter((s) => {
-      if (q) {
-        const hay = `${s.student_id} ${s.full_name} ${s.google_email ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (selectedSem && s.semester !== selectedSem) return false;
+      if (selectedYear && s.entry_year !== selectedYear) return false;
       return true;
     });
-  }, [students, search]);
+  }, [students, isGlobalSearch, semFilter, yearFilter]);
+
+  const availableGroups = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of studentsMatchingSemYear) {
+      const code = s.subgroup_id ? subgroupCodeById.get(s.subgroup_id) : null;
+      if (code) set.add(code);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [studentsMatchingSemYear, subgroupCodeById]);
+
+  const isGroupAutoLocked =
+    !isGlobalSearch && (semFilter !== 'all' || yearFilter !== 'all') && availableGroups.length === 1;
+
+  // Keep group URL param self-aware when dept/sem/year changes
+  useEffect(() => {
+    if (loading || refreshing || isGlobalSearch) return;
+    if (isGroupAutoLocked) {
+      const onlyGroup = availableGroups[0];
+      if (groupFilter !== onlyGroup) {
+        updateFilterParam('group', onlyGroup);
+      }
+      return;
+    }
+    if (groupFilter !== 'all' && availableGroups.length > 0 && !availableGroups.includes(groupFilter)) {
+      updateFilterParam('group', null);
+    }
+  }, [loading, refreshing, isGlobalSearch, isGroupAutoLocked, availableGroups, groupFilter, updateFilterParam]);
+
+  const filtered = useMemo(() => {
+    if (isGlobalSearch || groupFilter === 'all') return studentsMatchingSemYear;
+    return studentsMatchingSemYear.filter(
+      (s) => (s.subgroup_id ? subgroupCodeById.get(s.subgroup_id) : null) === groupFilter,
+    );
+  }, [studentsMatchingSemYear, isGlobalSearch, groupFilter, subgroupCodeById]);
+
+  const groupedStudents = useMemo(() => {
+    const map = new Map<string, { departmentId: number; semester: number; items: StudentAdminRow[] }>();
+    if (!isGlobalSearch && semFilter === 'all' && yearFilter === 'all' && groupFilter === 'all') {
+      for (const sem of SEMESTERS) {
+        map.set(`${sem}`, { departmentId: deptFilter, semester: sem, items: [] });
+      }
+    }
+    for (const s of filtered) {
+      const key = isGlobalSearch ? `${s.department_id}:${s.semester}` : `${s.semester}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(s);
+      } else {
+        map.set(key, { departmentId: s.department_id, semester: s.semester, items: [s] });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.semester !== b.semester) return a.semester - b.semester;
+      return a.departmentId - b.departmentId;
+    });
+  }, [filtered, isGlobalSearch, semFilter, yearFilter, groupFilter, deptFilter]);
+
+  // Keep entry year URL param synced to the selected semester (auto-locked when 1 year, cleared when all semesters)
+  useEffect(() => {
+    if (deptBuckets.length === 0 || isGlobalSearch) return;
+    if (semFilter === 'all') {
+      if (yearFilter !== 'all') updateFilterParam('year', null);
+      return;
+    }
+    if (availableYears.length === 1) {
+      const onlyYear = String(availableYears[0]);
+      if (yearFilter !== onlyYear) updateFilterParam('year', onlyYear);
+      return;
+    }
+    if (yearFilter !== 'all' && !availableYears.includes(Number(yearFilter))) {
+      updateFilterParam('year', null);
+    }
+  }, [deptBuckets.length, isGlobalSearch, semFilter, yearFilter, availableYears, updateFilterParam]);
 
   if (roleInfo?.role !== 'admin') {
     return (
@@ -159,15 +397,12 @@ export const AdminStudentsPage: React.FC = () => {
   }
 
   function openAddModal() {
-    const preferredBatch =
-      batchFilter !== 'all'
-        ? batchById.get(Number(batchFilter))
-        : batches[0];
     setEditing(null);
     setStudentId('');
     setFullName('');
     setStudentDeptId(deptFilter || departments[0]?.id || 1);
-    setBatchId(preferredBatch?.id ?? 0);
+    setStudentSemester(semFilter !== 'all' ? Number(semFilter) : 1);
+    setEntryYear(yearFilter !== 'all' ? Number(yearFilter) : new Date().getFullYear());
     setPassword('');
     setErr(null);
     setModalOpen(true);
@@ -178,7 +413,8 @@ export const AdminStudentsPage: React.FC = () => {
     setStudentId(s.student_id);
     setFullName(s.full_name);
     setStudentDeptId(s.department_id);
-    setBatchId(s.batch_id ?? 0);
+    setStudentSemester(s.semester);
+    setEntryYear(s.entry_year);
     setPassword('');
     setErr(null);
     setModalOpen(true);
@@ -193,11 +429,6 @@ export const AdminStudentsPage: React.FC = () => {
       setErr('Student ID and full name are required');
       return;
     }
-    const targetBatch = batchId ? batchById.get(batchId) : null;
-    if (!targetBatch) {
-      setErr('Please select a batch');
-      return;
-    }
 
     setBusy(true);
     try {
@@ -207,8 +438,8 @@ export const AdminStudentsPage: React.FC = () => {
           .update({
             full_name: cleanName,
             department_id: studentDeptId,
-            semester: targetBatch.current_semester,
-            batch_id: targetBatch.id,
+            semester: studentSemester,
+            entry_year: entryYear,
           })
           .eq('student_id', editing.student_id);
         if (error) throw error;
@@ -226,7 +457,8 @@ export const AdminStudentsPage: React.FC = () => {
           student_id: cleanId,
           full_name: cleanName,
           department_id: studentDeptId,
-          batch_id: targetBatch.id,
+          semester: studentSemester,
+          entry_year: entryYear,
           password,
         });
         if (res.errors?.length) {
@@ -234,6 +466,8 @@ export const AdminStudentsPage: React.FC = () => {
         }
       }
       setModalOpen(false);
+      invalidateCache('students:');
+      invalidateCache('cohorts:');
       await refreshNow();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Failed to save student');
@@ -250,6 +484,8 @@ export const AdminStudentsPage: React.FC = () => {
         .from('students')
         .update({ status: nextStatus })
         .eq('student_id', s.student_id);
+      invalidateCache('students:');
+      invalidateCache('cohorts:');
       await refreshNow();
     } finally {
       setTogglingId(null);
@@ -285,6 +521,8 @@ export const AdminStudentsPage: React.FC = () => {
         student_id: deleteTarget.student_id,
       });
       setDeleteTarget(null);
+      invalidateCache('students:');
+      invalidateCache('cohorts:');
       await refreshNow();
     } finally {
       setDeleteBusy(false);
@@ -293,42 +531,92 @@ export const AdminStudentsPage: React.FC = () => {
 
   function renderActionButtons(s: StudentAdminRow) {
     const isActive = s.status === 'active';
+    const dept = deptById.get(s.department_id);
+    const deptName = dept ? (isRTL ? dept.name_ar || dept.name_en : dept.name_en) : String(s.department_id);
     return (
-      <ActionMenu
-        items={[
-          {
-            label: t('editStudentBtn'),
-            icon: Edit3,
-            iconClassName: 'text-[#D08030]',
-            onClick: () => openEditModal(s),
-          },
-          {
-            label: t('resetPasswordBtn'),
-            icon: KeyRound,
-            iconClassName: 'text-[#5F5A54]',
-            onClick: () => {
-              setPwTarget(s);
-              setNewPw('');
-              setPwErr(null);
+      <div className="flex items-center justify-end gap-1.5">
+        <InfoPopover title={isRTL ? 'القسم والفصل' : 'Department & Semester'}>
+          <div className="space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#5F5A54]">{t('departmentLabel')}</span>
+              <span className="font-bold text-[#1A1A1A] text-end">
+                {deptName}
+                {dept?.code ? (
+                  <span className="text-[10px] text-[#5F5A54] ms-1" dir="ltr">
+                    ({dept.code})
+                  </span>
+                ) : null}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#5F5A54]">{t('semesterLabel')}</span>
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FDF3E4] text-[#8D5500]">
+                {t('semesterLabel')} {s.semester}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#5F5A54]">{t('entryYearLabel')}</span>
+              <span className="font-bold text-[#1A1A1A]" dir="ltr">
+                {s.entry_year}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#5F5A54]">{isRTL ? 'المجموعة' : 'Group'}</span>
+              {s.subgroup_id && subgroupCodeById.get(s.subgroup_id) ? (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#E3F2FD] text-[#1565C0]">
+                  {subgroupCodeById.get(s.subgroup_id)}
+                </span>
+              ) : (
+                <span className="text-[#5F5A54]">—</span>
+              )}
+            </div>
+            {isGlobalSearch && (
+              <button
+                type="button"
+                onClick={() => applyStudentCohortFilter(s)}
+                className="w-full mt-1.5 px-2.5 py-1.5 rounded-lg bg-[#F6ECE4] hover:bg-[#ecd8c8] text-[#C46339] text-[11px] font-extrabold cursor-pointer transition-colors"
+              >
+                {isRTL ? 'تطبيق فلتر فرقة هذا الطالب' : "Filter by this student's cohort"}
+              </button>
+            )}
+          </div>
+        </InfoPopover>
+        <ActionMenu
+          items={[
+            {
+              label: t('editStudentBtn'),
+              icon: Edit3,
+              iconClassName: 'text-[#D08030]',
+              onClick: () => openEditModal(s),
             },
-          },
-          {
-            label: isActive ? t('disableAccountBtn') : t('enableAccountBtn'),
-            icon: Power,
-            iconClassName: isActive ? 'text-[#C62828]' : 'text-[#00A450]',
-            labelClassName: isActive ? 'text-[#C62828]' : 'text-[#00A450]',
-            disabled: togglingId === s.student_id,
-            onClick: () => void handleToggleStatus(s),
-          },
-          {
-            label: t('deleteLabel'),
-            icon: Trash2,
-            iconClassName: 'text-[#C62828]',
-            labelClassName: 'text-[#C62828]',
-            onClick: () => setDeleteTarget(s),
-          },
-        ]}
-      />
+            {
+              label: t('resetPasswordBtn'),
+              icon: KeyRound,
+              iconClassName: 'text-[#5F5A54]',
+              onClick: () => {
+                setPwTarget(s);
+                setNewPw('');
+                setPwErr(null);
+              },
+            },
+            {
+              label: isActive ? t('disableAccountBtn') : t('enableAccountBtn'),
+              icon: Power,
+              iconClassName: isActive ? 'text-[#C62828]' : 'text-[#00A450]',
+              labelClassName: isActive ? 'text-[#C62828]' : 'text-[#00A450]',
+              disabled: togglingId === s.student_id,
+              onClick: () => void handleToggleStatus(s),
+            },
+            {
+              label: t('deleteLabel'),
+              icon: Trash2,
+              iconClassName: 'text-[#C62828]',
+              labelClassName: 'text-[#C62828]',
+              onClick: () => setDeleteTarget(s),
+            },
+          ]}
+        />
+      </div>
     );
   }
 
@@ -336,19 +624,44 @@ export const AdminStudentsPage: React.FC = () => {
     <div className="space-y-5">
       <LoadingBar active={loading || refreshing || busy || deleteBusy || togglingId !== null} />
 
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
+      <div className="flex items-start sm:items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A]">{t('studentsAdminTitle')}</h1>
-          <p className="text-xs text-[#5F5A54] mt-1">{t('studentsAdminSub')}</p>
+          <p className="hidden sm:block text-xs text-[#5F5A54] mt-1">{t('studentsAdminSub')}</p>
         </div>
-        <button
-          onClick={openAddModal}
-          className="inline-flex items-center justify-center gap-2 w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-sm font-bold cursor-pointer shrink-0"
-        >
-          <UserPlus className="w-4 h-4" />
-          {t('addStudentBtn')}
-        </button>
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setMoveSuccessMsg(null);
+              setMoveModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-white hover:bg-[#F6ECE4] hover:text-[#C46339] text-[#1A1A1A] text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <ArrowRightLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">{isRTL ? 'نقل فرقة' : 'Move Cohort'}</span>
+          </button>
+          <button
+            onClick={openAddModal}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap"
+          >
+            <UserPlus className="w-4 h-4" />
+            {t('addStudentBtn')}
+          </button>
+        </div>
       </div>
+
+      {moveSuccessMsg && (
+        <div className="rounded-xl bg-[#E6F7EE] border border-[#00A450]/20 text-[#00A450] text-xs font-bold px-4 py-3 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {moveSuccessMsg}
+          </span>
+          <button type="button" onClick={() => setMoveSuccessMsg(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -373,182 +686,490 @@ export const AdminStudentsPage: React.FC = () => {
           icon={Layers}
           iconClassName="bg-[#E6F7EE] text-[#00A450]"
           label={(() => {
-            const b = batchFilter !== 'all' ? batchById.get(Number(batchFilter)) : null;
-            return b ? `${b.name} · ${t('semesterLabel')} ${b.current_semester}` : t('selectedBatchStat');
+            const parts: string[] = [];
+            if (semFilter !== 'all') parts.push(`${t('semesterLabel')} ${semFilter}`);
+            if (yearFilter !== 'all') parts.push(yearFilter);
+            if (groupFilter !== 'all') parts.push(groupFilter);
+            return parts.length > 0 ? parts.join(' · ') : isRTL ? 'الفصل المحدد' : 'Selected Cohort';
           })()}
-          value={batchFilter !== 'all' ? (batchCount ?? '—') : (deptCount ?? '—')}
+          value={
+            semFilter !== 'all' || yearFilter !== 'all' || groupFilter !== 'all'
+              ? filtered.length
+              : (deptCount ?? '—')
+          }
           loading={loading && deptCount === null}
           className="col-span-2 sm:col-span-1"
         />
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-2xl border border-[#E6DDD2] p-3.5 flex flex-col lg:flex-row lg:items-end gap-2.5">
-        <div className="relative flex-1 min-w-0">
-          <Search className="w-4 h-4 text-[#5F5A54] absolute top-1/2 -translate-y-1/2 start-3" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => updateFilterParam('q', e.target.value || null)}
-            placeholder={t('searchStudentsPlaceholder')}
-            className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm"
-          />
+      <div className="bg-white rounded-2xl border border-[#E6DDD2] p-3.5 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-end gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-[#5F5A54] absolute top-1/2 -translate-y-1/2 start-3" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={t('searchStudentsPlaceholder')}
+              className="w-full ps-9 pe-9 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm"
+            />
+            {isDebouncingSearch ? (
+              <Loader2 className="w-4 h-4 text-[#C46339] animate-spin absolute top-1/2 -translate-y-1/2 end-3" />
+            ) : searchInput ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  updateFilterParam('q', null);
+                }}
+                aria-label={isRTL ? 'مسح البحث' : 'Clear search'}
+                className="absolute top-1/2 -translate-y-1/2 end-2.5 p-1 rounded-md text-[#5F5A54] hover:text-[#1A1A1A] hover:bg-[#E6DDD2]/50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : null}
+          </div>
+          <div className={`grid grid-cols-2 sm:grid-cols-4 lg:flex gap-2.5 transition-opacity ${isGlobalSearch ? 'opacity-60' : ''}`}>
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
+                {t('departmentLabel')}
+              </label>
+              <select
+                value={deptFilter}
+                disabled={isFetching}
+                onChange={(e) => {
+                  setSearchInput('');
+                  setSearchParams(
+                    (prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.set('dept', e.target.value);
+                      next.delete('sem');
+                      next.delete('year');
+                      next.delete('group');
+                      next.delete('q');
+                      return next;
+                    },
+                    { replace: true },
+                  );
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-xs sm:text-sm font-bold"
+              >
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {isRTL ? d.name_ar || d.name_en : d.name_en}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
+                {t('semesterLabel')}
+              </label>
+              <select
+                value={semFilter}
+                disabled={isFetching}
+                onChange={(e) => {
+                  const nextSem = e.target.value;
+                  setSearchInput('');
+                  if (nextSem === 'all') {
+                    setSearchParams(
+                      (prev) => {
+                        const next = new URLSearchParams(prev);
+                        next.delete('sem');
+                        next.delete('year');
+                        next.delete('group');
+                        next.delete('q');
+                        return next;
+                      },
+                      { replace: true },
+                    );
+                    return;
+                  }
+                  const yearsForSem = Array.from(
+                    new Set(deptBuckets.filter((b) => b.semester === Number(nextSem)).map((b) => b.entry_year)),
+                  );
+                  setSearchParams(
+                    (prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.set('sem', nextSem);
+                      if (yearsForSem.length === 1) {
+                        next.set('year', String(yearsForSem[0]));
+                      } else {
+                        const curYear = next.get('year');
+                        if (curYear && !yearsForSem.includes(Number(curYear))) {
+                          next.delete('year');
+                        }
+                      }
+                      next.delete('q');
+                      return next;
+                    },
+                    { replace: true },
+                  );
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-xs sm:text-sm font-bold disabled:opacity-60"
+              >
+                <option value="all">{isRTL ? 'جميع الفصول' : 'All Semesters'}</option>
+                {availableSemesters.map((s) => (
+                  <option key={s} value={String(s)}>
+                    {t('semesterLabel')} {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
+                {t('entryYearLabel')}
+              </label>
+              <select
+                value={isYearAutoLocked ? String(availableYears[0]) : semFilter === 'all' ? 'all' : yearFilter}
+                disabled={isYearDisabled}
+                onChange={(e) => {
+                  const nextYear = e.target.value;
+                  setSearchInput('');
+                  setSearchParams(
+                    (prev) => {
+                      const next = new URLSearchParams(prev);
+                      if (nextYear === 'all') next.delete('year');
+                      else next.set('year', nextYear);
+                      next.delete('q');
+                      return next;
+                    },
+                    { replace: true },
+                  );
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-xs sm:text-sm font-bold disabled:opacity-60"
+              >
+                {!isYearAutoLocked && <option value="all">{t('allYears')}</option>}
+                {availableYears.map((y) => (
+                  <option key={y} value={String(y)}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
+                {isRTL ? 'المجموعة' : 'Group'}
+              </label>
+              <select
+                value={isGroupAutoLocked ? availableGroups[0] : groupFilter}
+                disabled={isFetching || isGroupAutoLocked || availableGroups.length === 0}
+                onChange={(e) => {
+                  const nextGroup = e.target.value;
+                  setSearchInput('');
+                  setSearchParams(
+                    (prev) => {
+                      const next = new URLSearchParams(prev);
+                      if (nextGroup === 'all') next.delete('group');
+                      else next.set('group', nextGroup);
+                      next.delete('q');
+                      return next;
+                    },
+                    { replace: true },
+                  );
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-xs sm:text-sm font-bold"
+              >
+                {!isGroupAutoLocked && (
+                  <option value="all">{isRTL ? 'جميع المجموعات' : 'All Groups'}</option>
+                )}
+                {availableGroups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         </div>
-        <div className="grid grid-cols-2 lg:flex gap-2.5">
-          <div>
-            <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
-              {t('departmentLabel')}
-            </label>
-            <select
-              value={deptFilter}
-              onChange={(e) => {
-                setSearchParams(
-                  (prev) => {
-                    const next = new URLSearchParams(prev);
-                    next.set('dept', e.target.value);
-                    next.delete('batch');
-                    return next;
-                  },
-                  { replace: true },
-                );
+
+        {isGlobalSearch && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FDF3E4] border border-[#D08030]/25 text-xs font-bold text-[#8D5500]">
+            <span>
+              {isRTL
+                ? `البحث بالاسم أو الرقم الجامعي يشمل جميع الأقسام والفصول (${filtered.length} نتيجة)`
+                : `Searching by name or ID across all departments & semesters (${filtered.length} results)`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput('');
+                updateFilterParam('q', null);
               }}
-              className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-xs sm:text-sm font-bold"
+              className="underline font-extrabold cursor-pointer"
             >
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {isRTL ? d.name_ar || d.name_en : d.name_en}
-                </option>
-              ))}
-            </select>
+              {isRTL ? 'العودة للفلاتر' : 'Back to filters'}
+            </button>
           </div>
-          <div>
-            <label className="block text-[11px] font-bold text-[#5F5A54] mb-1">
-              {t('batchLabel')}
-            </label>
-            <select
-              value={batchFilter}
-              onChange={(e) => updateFilterParam('batch', e.target.value === 'all' ? null : e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-xs sm:text-sm font-bold"
-            >
-              <option value="all">{t('allBatches')}</option>
-              {deptBatches.map((b) => (
-                <option key={b.id} value={String(b.id)}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+        )}
       </div>
 
-      <div className="bg-white rounded-2xl border border-[#E6DDD2]">
-        {/* Mobile card list */}
-        <div className="md:hidden divide-y divide-[#E6DDD2]">
-          {loading ? (
-            <div className="px-4 py-10 text-center">
-              <LoadingSpinner size="md" label={t('loadingData')} />
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="px-4 py-10 text-center space-y-2">
-              <Users className="w-8 h-8 text-[#5F5A54]/60 mx-auto" />
-              <p className="text-xs font-bold text-[#5F5A54]">{t('noStudentsFound')}</p>
-            </div>
-          ) : (
-            filtered.map((s) => {
-              const dept = deptById.get(s.department_id);
-              const batch = s.batch_id ? batchById.get(s.batch_id) : null;
-              const isUnverified = !s.auth_user_id || s.status !== 'active';
-              return (
-                <div key={s.student_id} className="px-4 py-4 flex items-center gap-2.5">
-                  <div className="flex-1 min-w-0 flex items-center gap-1.5">
-                    {isUnverified && (
-                      <span className="w-2 h-2 rounded-full bg-[#C62828] shrink-0" />
-                    )}
-                    <p className="font-bold text-sm text-[#1A1A1A] truncate">{s.full_name}</p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <CopyBadge value={s.student_id} />
-                    {batch ? (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#F6ECE4] text-[#C46339] shrink-0">
-                        {batch.name}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FDF3E4] text-[#8D5500] shrink-0">
-                        {dept ? (isRTL ? dept.name_ar || dept.code : dept.code) : s.department_id} ·{' '}
-                        {isRTL ? `ف${s.semester}` : `S${s.semester}`}
-                      </span>
-                    )}
-                  </div>
-                  <div className="shrink-0">{renderActionButtons(s)}</div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Desktop table */}
-        <div className="hidden md:block">
-          <table className="w-full text-sm">
-            <thead className="bg-[#F3EAE0] border-b border-[#E6DDD2] text-xs font-extrabold text-[#5F5A54]">
+      <table className="w-full text-sm border-separate border-spacing-0">
+        <thead className="bg-[#C46339] text-xs font-extrabold text-white">
+          <tr>
+            <th className="sticky top-[60px] z-20 h-[42px] bg-[#C46339] whitespace-nowrap px-3 sm:px-4 text-start">{t('fullNameLabel')}</th>
+            <th className="sticky top-[60px] z-20 h-[42px] bg-[#C46339] whitespace-nowrap px-2 sm:px-4 text-start">{t('studentIdLabel')}</th>
+            <th className="sticky top-[60px] z-20 h-[42px] bg-[#C46339] whitespace-nowrap px-3 sm:px-4 text-end">{t('actionsColHeader')}</th>
+          </tr>
+        </thead>
+        <tbody className="bg-white [&_td]:border-b [&_td]:border-[#E6DDD2] [&_tr>td:first-child]:border-s [&_tr>td:last-child]:border-e [&_tr:last-child>td:first-child]:rounded-es-2xl [&_tr:last-child>td:last-child]:rounded-ee-2xl">
+            {loading && students.length === 0 ? (
               <tr>
-                <th className="px-4 py-3 text-start first:rounded-ss-2xl">{t('fullNameLabel')}</th>
-                <th className="px-4 py-3 text-start">{t('studentIdLabel')}</th>
-                <th className="px-4 py-3 text-start">{t('batchLabel')}</th>
-                <th className="px-4 py-3 text-end last:rounded-se-2xl">{t('actionsColHeader')}</th>
+                <td colSpan={3} className="px-4 py-10 text-center">
+                  <LoadingSpinner size="md" label={t('loadingData')} />
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E6DDD2]">
-              {loading ? (
-                <tr>
-                  <td colSpan={4} className="px-4 py-10 text-center">
-                    <LoadingSpinner size="md" label={t('loadingData')} />
-                  </td>
-                </tr>
-              ) : filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-4 py-10 text-center text-xs font-bold text-[#5F5A54]">
-                    {t('noStudentsFound')}
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((s) => {
-                  const dept = deptById.get(s.department_id);
-                  const batch = s.batch_id ? batchById.get(s.batch_id) : null;
-                  const isUnverified = !s.auth_user_id || s.status !== 'active';
+            ) : groupedStudents.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="px-4 py-10 text-center text-xs font-bold text-[#5F5A54]">
+                  {t('noStudentsFound')}
+                </td>
+              </tr>
+            ) : (
+              groupedStudents.map((group, groupIdx) => {
+                const isMutedGroup = groupIdx % 2 === 1;
+                const dept = deptById.get(group.departmentId);
+                const deptLabel = dept
+                  ? isRTL
+                    ? dept.name_ar || dept.name_en
+                    : dept.name_en
+                  : String(group.departmentId);
+                const groupTitle = isGlobalSearch
+                  ? `${deptLabel} · ${t('semesterLabel')} ${group.semester}`
+                  : `${t('semesterLabel')} ${group.semester}`;
+
+                const groupKey = `${group.departmentId}:${group.semester}`;
+                const hasItems = group.items.length > 0;
+                const isCollapsed = hasItems && collapsedGroups.has(groupKey);
+
+                const yearMap = new Map<number, StudentAdminRow[]>();
+                for (const s of group.items) {
+                  const y = s.entry_year ?? 0;
+                  const arr = yearMap.get(y) ?? [];
+                  arr.push(s);
+                  yearMap.set(y, arr);
+                }
+                const yearSubgroups = Array.from(yearMap.entries())
+                  .map(([year, items]) => ({ year, items }))
+                  .sort((a, b) => b.year - a.year);
+                const hasMultiYears = yearSubgroups.length > 1;
+
+                const groupBySubgroup = (items: StudentAdminRow[]) => {
+                  const sgMap = new Map<string, StudentAdminRow[]>();
+                  for (const s of items) {
+                    const code = (s.subgroup_id && subgroupCodeById.get(s.subgroup_id)) || '—';
+                    const arr = sgMap.get(code) ?? [];
+                    arr.push(s);
+                    sgMap.set(code, arr);
+                  }
+                  return Array.from(sgMap.entries())
+                    .map(([code, list]) => ({ code, items: list }))
+                    .sort((a, b) => {
+                      if (a.code === '—') return 1;
+                      if (b.code === '—') return -1;
+                      return a.code.localeCompare(b.code, undefined, { numeric: true });
+                    });
+                };
+
+                const renderStudentRow = (s: StudentAdminRow) => {
+                  const isGraduated = s.status === 'graduated';
+                  const isInactive = !isGraduated && s.status !== 'active';
+                  const isUnlinked = !isGraduated && !s.auth_user_id;
+                  const isUnverified = isUnlinked || isInactive;
+                  const statusTitle = isInactive
+                    ? isRTL ? 'الحساب معطّل' : 'Account Disabled'
+                    : isRTL ? 'حساب غير مفعّل' : 'Account Not Linked';
+                  const statusMessage =
+                    isInactive && isUnlinked
+                      ? isRTL
+                        ? 'حساب هذا الطالب معطّل ولم يتم ربطه بحساب تسجيل دخول بعد.'
+                        : 'This student account is disabled and not linked to a login account yet.'
+                      : isInactive
+                        ? isRTL
+                          ? 'حساب هذا الطالب معطّل حالياً ولا يمكنه تسجيل الدخول.'
+                          : 'This student account is currently disabled and cannot sign in.'
+                        : isRTL
+                          ? 'لم يتم ربط هذا الطالب بحساب تسجيل دخول بعد.'
+                          : 'This student does not have a linked login account yet.';
                   return (
-                    <tr key={s.student_id} className="hover:bg-[#FAF7F2]/60">
-                      <td className="px-4 py-3.5 font-bold text-[#1A1A1A]">
-                        <div className="flex items-center gap-2">
+                    <tr
+                      key={s.student_id}
+                      className={`${isMutedGroup ? 'bg-[#FAF7F2]/60 hover:bg-[#F6EFE6]/80' : 'bg-white hover:bg-[#FAF7F2]/60'} transition-colors`}
+                    >
+                      <td className="px-3 sm:px-4 py-3 font-bold text-[#1A1A1A] max-w-[180px] sm:max-w-none">
+                        <div className="flex items-center gap-2 min-w-0">
                           {isUnverified && (
-                            <span className="w-2 h-2 rounded-full bg-[#C62828] shrink-0" />
+                            <StatusDotTooltip title={statusTitle} message={statusMessage} />
                           )}
-                          <span>{s.full_name}</span>
+                          <span className="truncate">{s.full_name}</span>
+                          {isGraduated && (
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#E6F7EE] text-[#00A450] shrink-0">
+                              {isRTL ? 'خريج' : 'Graduated'}
+                            </span>
+                          )}
                         </div>
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="px-2 sm:px-4 py-3">
                         <CopyBadge value={s.student_id} />
                       </td>
-                      <td className="px-4 py-3.5">
-                        {batch ? (
-                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#F6ECE4] text-[#C46339]">
-                            {batch.name}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#FDF3E4] text-[#8D5500]">
-                            {dept ? (isRTL ? dept.name_ar || dept.code : dept.code) : s.department_id} ·{' '}
-                            {t('semesterLabel')} {s.semester}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3.5 text-end">{renderActionButtons(s)}</td>
+                      <td className="px-3 sm:px-4 py-3 text-end">{renderActionButtons(s)}</td>
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                };
+
+                const renderSubgroupBlocks = (items: StudentAdminRow[], parentKey: string, nestedUnderYear: boolean) => {
+                  const sgBlocks = groupBySubgroup(items);
+                  if (sgBlocks.length <= 1) {
+                    return items.map(renderStudentRow);
+                  }
+                  return sgBlocks.map((sg) => {
+                    const sgKey = `${parentKey}:sg:${sg.code}`;
+                    const isSgCollapsed = collapsedGroups.has(sgKey);
+                    return (
+                      <React.Fragment key={sgKey}>
+                        <tr
+                          onClick={() => toggleGroupCollapsed(sgKey)}
+                          className="cursor-pointer group"
+                        >
+                          <td
+                            colSpan={3}
+                            className={`sticky ${
+                              nestedUnderYear
+                                ? 'top-[166px]'
+                                : 'top-[136px]'
+                            } z-[14] h-[30px] bg-[#E8F3FC] group-hover:bg-[#DCEBFA] transition-colors ${
+                              nestedUnderYear ? 'ps-11 sm:ps-14' : 'ps-7 sm:ps-9'
+                            } pe-3 sm:pe-4`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#1565C0]">
+                                <ChevronDown
+                                  className={`w-3 h-3 text-[#1565C0] transition-transform ${
+                                    isSgCollapsed ? (isRTL ? 'rotate-90' : '-rotate-90') : ''
+                                  }`}
+                                />
+                                {isRTL ? 'المجموعة' : 'Group'} <span dir="ltr">{sg.code}</span>
+                              </span>
+                              <span className="text-[11px] font-bold text-[#1565C0]/80">
+                                {sg.items.length} {isRTL ? 'طالب' : 'students'}
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                        {!isSgCollapsed && sg.items.map(renderStudentRow)}
+                      </React.Fragment>
+                    );
+                  });
+                };
+
+                const singleSemSubgroups = !hasMultiYears ? groupBySubgroup(group.items) : [];
+
+                return (
+                  <React.Fragment key={groupKey}>
+                    <tr
+                      onClick={() => hasItems && toggleGroupCollapsed(groupKey)}
+                      className={hasItems ? 'cursor-pointer group' : ''}
+                    >
+                      <td
+                        colSpan={3}
+                        className={`sticky top-[102px] z-[18] h-[34px] px-3 sm:px-4 transition-colors ${
+                          hasItems
+                            ? 'bg-[#F3EAE0] group-hover:bg-[#EAE0D2]'
+                            : 'bg-[#F7F2EC] text-[#5F5A54]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-[#3B332B]">
+                            {hasItems && (
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 text-[#5F5A54] transition-transform ${
+                                  isCollapsed ? (isRTL ? 'rotate-90' : '-rotate-90') : ''
+                                }`}
+                              />
+                            )}
+                            {groupTitle}
+                            {yearSubgroups.length === 1 && yearSubgroups[0].year > 0 && (
+                              <span
+                                className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-white/80 text-[#5F5A54] border border-[#E6DDD2]"
+                                dir="ltr"
+                              >
+                                {yearSubgroups[0].year}
+                              </span>
+                            )}
+                            {!hasMultiYears &&
+                              singleSemSubgroups.length === 1 &&
+                              singleSemSubgroups[0].code !== '—' && (
+                                <span
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#E3F2FD] text-[#1565C0] border border-[#1565C0]/20"
+                                  dir="ltr"
+                                >
+                                  {singleSemSubgroups[0].code}
+                                </span>
+                              )}
+                            {hasMultiYears && (
+                              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-[#FFF4E0] text-[#8D5500] border border-[#D08030]/30">
+                                {yearSubgroups.length} {isRTL ? 'دفعات' : 'intakes'}
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-[11px] font-bold text-[#5F5A54] shrink-0">
+                            {group.items.length} {isRTL ? 'طالب' : 'students'}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+
+                    {!isCollapsed &&
+                      (hasMultiYears
+                        ? yearSubgroups.map((yg) => {
+                            const yearKey = `${groupKey}:y:${yg.year}`;
+                            const isYearCollapsed = collapsedGroups.has(yearKey);
+                            const yearSgs = groupBySubgroup(yg.items);
+                            return (
+                              <React.Fragment key={yearKey}>
+                                <tr
+                                  onClick={() => toggleGroupCollapsed(yearKey)}
+                                  className="cursor-pointer group"
+                                >
+                                  <td
+                                    colSpan={3}
+                                    className="sticky top-[136px] z-[16] h-[30px] bg-[#FFF4E0] group-hover:bg-[#FDEBD0] transition-colors ps-7 pe-3 sm:ps-9 sm:pe-4"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#8D5500]">
+                                        <ChevronDown
+                                          className={`w-3 h-3 text-[#8D5500] transition-transform ${
+                                            isYearCollapsed ? (isRTL ? 'rotate-90' : '-rotate-90') : ''
+                                          }`}
+                                        />
+                                        {t('entryYearLabel')}: <span dir="ltr">{yg.year}</span>
+                                        {yearSgs.length === 1 && yearSgs[0].code !== '—' && (
+                                          <span
+                                            className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#E3F2FD] text-[#1565C0] border border-[#1565C0]/20"
+                                            dir="ltr"
+                                          >
+                                            {yearSgs[0].code}
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="text-[11px] font-bold text-[#8D5500]/80">
+                                        {yg.items.length} {isRTL ? 'طالب' : 'students'}
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                                {!isYearCollapsed && renderSubgroupBlocks(yg.items, yearKey, true)}
+                              </React.Fragment>
+                            );
+                          })
+                        : renderSubgroupBlocks(group.items, groupKey, false))}
+                  </React.Fragment>
+                );
+              })
+            )}
+        </tbody>
+      </table>
 
       {/* Add / Edit Student Modal */}
       {modalOpen && (
@@ -612,33 +1233,34 @@ export const AdminStudentsPage: React.FC = () => {
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('batchLabel')}</label>
-                <select
-                  required
-                  value={batchId || ''}
-                  onChange={(e) => setBatchId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-white text-sm font-bold"
-                >
-                  {batches.length === 0 && <option value="">{t('noBatchesYet')}</option>}
-                  {batches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-                {batchId > 0 && (() => {
-                  const b = batchById.get(batchId);
-                  if (!b) return null;
-                  return (
-                    <div className="mt-2 rounded-xl bg-[#FAF7F2] border border-[#E6DDD2] px-3 py-2 flex items-center justify-between text-xs font-bold text-[#5F5A54]">
-                      <span>{b.name}</span>
-                      <span className="text-[#C46339]">
-                        {t('semesterLabel')} {b.current_semester}
-                      </span>
-                    </div>
-                  );
-                })()}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('semesterLabel')}</label>
+                  <select
+                    required
+                    value={studentSemester}
+                    onChange={(e) => setStudentSemester(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] bg-white text-sm font-bold"
+                  >
+                    {SEMESTERS.map((s) => (
+                      <option key={s} value={s}>
+                        {t('semesterLabel')} {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('entryYearLabel')}</label>
+                  <input
+                    type="number"
+                    required
+                    min={2015}
+                    max={2035}
+                    value={entryYear}
+                    onChange={(e) => setEntryYear(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm"
+                  />
+                </div>
               </div>
 
               {!editing && (
@@ -781,6 +1403,33 @@ export const AdminStudentsPage: React.FC = () => {
           </div>
         </div>
       )}
+      <MoveCohortModal
+        open={moveModalOpen}
+        onClose={() => setMoveModalOpen(false)}
+        onMoved={async ({ action, movedStudents, repeatingStudents, fromSemester, toSemester, repeatSemester, entryYear: movedYear }) => {
+          const repeatNote =
+            repeatingStudents > 0 && repeatSemester
+              ? isRTL
+                ? `، وإرجاع ${repeatingStudents} طالب (إعادة سنة) للفصل ${repeatSemester}`
+                : `, and moved ${repeatingStudents} repeating student(s) to Semester ${repeatSemester}`
+              : '';
+          setMoveSuccessMsg(
+            action === 'graduate'
+              ? isRTL
+                ? `تم تخريج ${movedStudents} طالب من الفصل ${fromSemester}${movedYear ? ` (دفعة ${movedYear})` : ''}${repeatNote} ومزامنة الفِرَق بنجاح.`
+                : `Graduated ${movedStudents} students from Semester ${fromSemester}${movedYear ? ` (${movedYear} intake)` : ''}${repeatNote} and synced cohorts.`
+              : isRTL
+                ? `تم نقل ${movedStudents} طالب من الفصل ${fromSemester} إلى الفصل ${toSemester}${movedYear ? ` (دفعة ${movedYear})` : ''}${repeatNote} ومزامنة الفِرَق بنجاح.`
+                : `Moved ${movedStudents} students from Semester ${fromSemester} to Semester ${toSemester}${movedYear ? ` (${movedYear} intake)` : ''}${repeatNote} and synced cohorts.`,
+          );
+          invalidateCache('students:');
+          invalidateCache('cohorts:');
+          invalidateCache('graduates:');
+          await refreshNow();
+        }}
+        initialFromSemester={semFilter !== 'all' ? Number(semFilter) : 1}
+        initialEntryYear={yearFilter !== 'all' ? Number(yearFilter) : null}
+      />
     </div>
   );
 };
