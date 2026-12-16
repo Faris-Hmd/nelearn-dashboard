@@ -17,7 +17,13 @@ export interface CourseRow {
   name_ar: string | null;
   description: string | null;
   credit_hours: number | null;
+  lecture_sessions_per_week?: number;
+  lab_sessions_per_week?: number;
+  practice_sessions_per_week?: number;
+  required_lab_type?: string | null;
 }
+
+export type StaffRole = 'doctor' | 'teacher';
 
 export interface DoctorRow {
   id: number;
@@ -26,6 +32,9 @@ export interface DoctorRow {
   email: string | null;
   auth_user_id: string | null;
   is_active: boolean;
+  staff_role?: StaffRole;
+  available_days?: number[];
+  max_days_per_week?: number | null;
   course_ids?: number[];
 }
 
@@ -126,12 +135,15 @@ export type MaterialType =
   | 'link'
   | 'file';
 
+export type ChapterContentType = 'lecture' | 'lab' | 'practice';
+
 export interface ChapterRow {
   id: number;
   course_id: number;
   chapter_number: number | null;
   order_index: number;
   title: string;
+  content_type?: ChapterContentType;
   published_at: string | null;
   created_at: string;
 }
@@ -163,14 +175,13 @@ export interface CourseTargetRow {
   course_id: number;
   department_id: number;
   semester: number;
+  cohort_id?: number;
 }
 
-export interface BatchRow {
-  id: number;
-  name: string;
-  entry_year: number;
-  current_semester: number;
-  created_at: string;
+export interface CourseDoctorRow {
+  course_id: number;
+  doctor_id: number;
+  session_type?: SessionType;
 }
 
 export interface StudentAdminRow {
@@ -179,8 +190,97 @@ export interface StudentAdminRow {
   full_name: string;
   department_id: number;
   semester: number;
-  batch_id: number | null;
+  entry_year: number;
+  subgroup_id?: number | null;
   google_email: string | null;
   status: string;
   created_at: string;
+  graduated_at?: string | null;
+}
+
+export type RoomType = 'lecture_hall' | 'lab';
+export type SplitMode = 'separate_sections' | 'in_slot';
+export type SessionType = 'lecture' | 'lab' | 'practice';
+export type TimetableStatus = 'draft' | 'published' | 'archived';
+
+export interface RoomRow {
+  id: number;
+  name: string;
+  name_ar: string | null;
+  type: RoomType;
+  capacity: number;
+  lab_type: string | null;
+  building: string | null;
+  is_active: boolean;
+}
+
+export interface CohortRow {
+  id: number;
+  department_id: number;
+  semester: number;
+  student_count: number;
+  target_active_days: number | null;
+}
+
+export interface CohortSubgroupRow {
+  id: number;
+  cohort_id: number;
+  code: string;
+  student_count: number;
+}
+
+export interface TimetableBreakWindow {
+  start_time: string;
+  end_time: string;
+  label?: string;
+}
+
+export interface TimetableSettingsRow {
+  id: number;
+  working_days: number[];
+  slot_duration_minutes: number;
+  day_start_time: string;
+  day_end_time: string;
+  breaks: TimetableBreakWindow[];
+  max_doctor_days_per_week: number;
+  max_consecutive_hours_cohort?: number;
+  split_mode: SplitMode;
+  updated_at?: string;
+}
+
+export interface TimetableVersionRow {
+  id: number;
+  version_number: number;
+  label: string | null;
+  status: TimetableStatus;
+  split_mode_snapshot?: SplitMode | null;
+  validation_summary: Record<string, unknown> | null;
+  created_at: string;
+  published_at: string | null;
+  updated_at: string;
+}
+
+export interface TimetableSessionRow {
+  id: number;
+  version_id: number;
+  status: TimetableStatus;
+  course_id: number;
+  doctor_id: number;
+  room_id: number;
+  session_type: SessionType;
+  section_label: string | null;
+  student_count: number;
+  split_groups: number;
+  per_group_students: number;
+  per_group_minutes: number | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_manually_modified?: boolean;
+}
+
+export interface TimetableSessionSubgroupRow {
+  session_id: number;
+  subgroup_id: number;
+  assigned_students: number;
 }
