@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { callEdgeFunction, supabase } from '../lib/supabase';
 import { formatBytes } from '../lib/i18n';
 import type {
+  ChapterContentType,
   CourseRow,
   GradingMode,
   GroupFormation,
@@ -16,6 +17,7 @@ interface HomeworkModalProps {
   courses: CourseRow[];
   initialCourseId?: number;
   editing: HomeworkRow | null;
+  duplicateFrom?: HomeworkRow | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -41,11 +43,13 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
   courses,
   initialCourseId,
   editing,
+  duplicateFrom,
   onClose,
   onSaved,
 }) => {
   const { roleInfo, isRTL, t } = useAuth();
   const [courseId, setCourseId] = useState<number>(initialCourseId || courses[0]?.id || 0);
+  const [category, setCategory] = useState<ChapterContentType>('lecture');
   const [titleAr, setTitleAr] = useState('');
   const [titleEn, setTitleEn] = useState('');
   const [description, setDescription] = useState('');
@@ -69,6 +73,8 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
   const [err, setErr] = useState<string | null>(null);
   const [courseDoctors, setCourseDoctors] = useState<{ id: number; full_name: string; title: string | null }[]>([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState<number | null>(null);
+  const coursesRef = React.useRef(courses);
+  coursesRef.current = courses;
 
   useEffect(() => {
     if (!open || !courseId) {
@@ -83,9 +89,14 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
       .eq('course_id', courseId)
       .then(({ data }) => {
         if (cancelled) return;
+        const seenDocIds = new Set<number>();
         const docs = ((data ?? []) as unknown as { doctor_id: number; doctors: { id: number; full_name: string; title: string | null } | null }[])
           .map((row) => row.doctors)
-          .filter((d): d is { id: number; full_name: string; title: string | null } => d !== null);
+          .filter((d): d is { id: number; full_name: string; title: string | null } => {
+            if (!d || seenDocIds.has(d.id)) return false;
+            seenDocIds.add(d.id);
+            return true;
+          });
         setCourseDoctors(docs);
 
         if (editing?.created_by_doctor_id) {
@@ -105,29 +116,39 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
     if (!open) return;
     setErr(null);
     setPendingFile(null);
-    if (editing) {
-      setCourseId(editing.course_id);
-      setTitleAr(editing.title_ar ?? '');
-      setTitleEn(editing.title);
-      setDescription(editing.description ?? '');
-      setSubmissionMode(editing.submission_mode);
-      setMinGroup(editing.min_group_size);
-      setMaxGroup(editing.max_group_size);
-      setGroupFormation(editing.group_formation);
-      setAllowedExt(editing.allowed_extensions?.length ? editing.allowed_extensions : ['pdf']);
-      setMaxSizeMb(editing.max_size_mb || 5);
-      setGradingMode(editing.grading_mode);
-      setMaxScore(editing.max_score ? String(editing.max_score) : '10');
-      setDueLocal(toLocalDatetimeInput(editing.due_at));
-      setAllowLate(editing.allow_late);
-      setAttachmentKey(editing.attachment_r2_key);
-      setAttachmentName(editing.attachment_filename);
-      setAttachmentSize(editing.attachment_size_bytes);
+    const source = editing ?? duplicateFrom ?? null;
+    if (source) {
+      setCourseId(source.course_id);
+      setCategory(source.category ?? 'lecture');
+      setTitleAr(source.title_ar ?? '');
+      setTitleEn(source.title);
+      setDescription(source.description ?? '');
+      setSubmissionMode(source.submission_mode);
+      setMinGroup(source.min_group_size);
+      setMaxGroup(source.max_group_size);
+      setGroupFormation(source.group_formation);
+      setAllowedExt(source.allowed_extensions?.length ? source.allowed_extensions : ['pdf']);
+      setMaxSizeMb(source.max_size_mb || 5);
+      setGradingMode(source.grading_mode);
+      setMaxScore(source.max_score ? String(source.max_score) : '10');
+      if (editing) {
+        setDueLocal(toLocalDatetimeInput(editing.due_at));
+      } else {
+        const nextWeek = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+        nextWeek.setHours(23, 59, 0, 0);
+        setDueLocal(toLocalDatetimeInput(nextWeek.toISOString()));
+      }
+      setAllowLate(source.allow_late);
+      setAttachmentKey(source.attachment_r2_key);
+      setAttachmentName(source.attachment_filename);
+      setAttachmentSize(source.attachment_size_bytes);
     } else {
-      const defCourse = initialCourseId && courses.some((c) => c.id === initialCourseId)
+      const currentCourses = coursesRef.current;
+      const defCourse = initialCourseId && currentCourses.some((c) => c.id === initialCourseId)
         ? initialCourseId
-        : courses[0]?.id || 0;
+        : currentCourses[0]?.id || 0;
       setCourseId(defCourse);
+      setCategory('lecture');
       setTitleAr('');
       setTitleEn('');
       setDescription('');
@@ -147,7 +168,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
       setAttachmentName(null);
       setAttachmentSize(null);
     }
-  }, [open, editing, initialCourseId, courses]);
+  }, [open, editing?.id, duplicateFrom?.id, initialCourseId]);
 
   if (!open) return null;
 
@@ -160,7 +181,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
     });
   }
 
-  async function handleSave(targetStatus: 'draft' | 'published') {
+  async function handleSave(targetStatus: 'draft' | 'published', keepDraftCopy = false) {
     setErr(null);
     if (!courseId) return setErr('Please select a course');
     const finalTitle = titleEn.trim() || titleAr.trim();
@@ -213,6 +234,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
 
       const payload = {
         course_id: courseId,
+        category,
         created_by_doctor_id: editing
           ? editing.created_by_doctor_id ?? selectedDoctorId
           : selectedDoctorId ?? roleInfo?.doctorId ?? null,
@@ -233,6 +255,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
         due_at: new Date(dueLocal).toISOString(),
         allow_late: allowLate,
         status: targetStatus,
+        is_archived: editing ? editing.is_archived ?? false : false,
       };
 
       let savedId: number;
@@ -251,6 +274,15 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           .single();
         if (insErr) throw insErr;
         savedId = ins.id;
+      }
+
+      if (targetStatus === 'published' && keepDraftCopy) {
+        const { error: draftErr } = await supabase.from('homeworks').insert({
+          ...payload,
+          status: 'draft',
+          is_archived: false,
+        });
+        if (draftErr) throw draftErr;
       }
 
       const wasUnpublished = !editing || editing.status === 'draft';
@@ -272,7 +304,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-[#E6DDD2] shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="bg-white rounded-2xl border border-[#E6DDD2] shadow-2xl w-full max-w-2xl lg:max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="px-6 py-4 bg-[#1B1B1B] text-white border-b-[3px] border-[#D08030] flex items-center justify-between">
           <h2 className="text-lg font-extrabold">
             {editing ? t('editHomework') : t('createHomework')}
@@ -282,16 +314,19 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-4">
+        <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
           {err && (
             <div className="rounded-xl bg-[#FDECEC] border border-[#C62828]/30 text-[#C62828] text-sm font-bold px-4 py-2.5">
               {err}
             </div>
           )}
 
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6 items-start">
+            <div className="space-y-4">
+
           {/* Course & Titles */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2">
+            <div>
               <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('courseLabel')}</label>
               <select
                 value={courseId}
@@ -304,6 +339,18 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
                     {c.code} — {isRTL ? c.name_ar || c.name : c.name}
                   </option>
                 ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('chapterTypeLabel')}</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as ChapterContentType)}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 text-sm font-semibold"
+              >
+                <option value="lecture">{t('chapterTypeLecture')}</option>
+                <option value="lab">{t('chapterTypeLab')}</option>
+                <option value="practice">{t('chapterTypePractice')}</option>
               </select>
             </div>
 
@@ -362,7 +409,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           <div>
             <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('descriptionLabel')}</label>
             <textarea
-              rows={3}
+              rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm"
@@ -370,8 +417,8 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           </div>
 
           {/* Prompt Attachment */}
-          <div className="rounded-xl border border-[#E6DDD2] bg-[#FAF7F2]/60 p-3.5 space-y-2">
-            <label className="block text-xs font-bold text-[#1A1A1A]">{t('promptFileLabel')}</label>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-[#5F5A54]">{t('promptFileLabel')}</label>
             {(pendingFile || attachmentName) ? (
               <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-[#E6DDD2]">
                 <div className="flex items-center gap-2 min-w-0">
@@ -398,7 +445,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
                 </button>
               </div>
             ) : (
-              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#E6DDD2] hover:border-[#C46339] text-xs font-bold text-[#1A1A1A] cursor-pointer">
+              <label className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#FAF7F2]/70 border border-dashed border-[#C46339]/50 hover:bg-[#F6ECE4] hover:border-[#C46339] text-xs font-bold text-[#1A1A1A] cursor-pointer transition-colors">
                 <Upload className="w-4 h-4 text-[#C46339]" />
                 <span>{t('uploadPromptFile')}</span>
                 <input
@@ -411,7 +458,9 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           </div>
 
           {/* Submission Mode: Individual vs Group */}
-          <div className="rounded-xl border border-[#E6DDD2] p-4 space-y-3">
+            </div>
+            <div className="space-y-4 lg:border-s lg:border-[#E6DDD2] lg:ps-6">
+          <div className="space-y-2.5 pt-3 border-t border-[#E6DDD2] lg:pt-0 lg:border-t-0">
             <label className="block text-xs font-bold text-[#5F5A54]">{t('submissionModeLabel')}</label>
             <div className="grid grid-cols-2 gap-2">
               {(['individual', 'group'] as const).map((m) => (
@@ -476,7 +525,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           </div>
 
           {/* Upload Boundaries */}
-          <div className="rounded-xl border border-[#E6DDD2] p-4 space-y-3">
+          <div className="space-y-3 pt-3 border-t border-[#E6DDD2]">
             <div>
               <label className="block text-xs font-bold text-[#5F5A54] mb-2">
                 {t('allowedTypesLabel')}
@@ -543,26 +592,29 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
           </div>
 
           {/* Grading & Late Policy */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="rounded-xl border border-[#E6DDD2] p-3.5 space-y-2">
-              <label className="block text-xs font-bold text-[#5F5A54]">{t('gradingModeLabel')}</label>
-              <select
-                value={gradingMode}
-                onChange={(e) => setGradingMode(e.target.value as GradingMode)}
-                className="w-full px-3 py-2 rounded-lg border border-[#E6DDD2] text-xs font-bold bg-white"
-              >
-                <option value="score">{t('gradingScore')}</option>
-                <option value="check">{t('gradingCheck')}</option>
-              </select>
+          <div className="space-y-4 pt-3 border-t border-[#E6DDD2]">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={gradingMode === 'score' ? 'col-span-2' : 'col-span-3'}>
+                <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('gradingModeLabel')}</label>
+                <select
+                  value={gradingMode}
+                  onChange={(e) => setGradingMode(e.target.value as GradingMode)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E6DDD2] text-xs font-bold bg-white"
+                >
+                  <option value="score">{t('gradingScore')}</option>
+                  <option value="check">{t('gradingCheck')}</option>
+                </select>
+              </div>
               {gradingMode === 'score' && (
                 <div>
-                  <label className="block text-[11px] font-bold text-[#5F5A54] mt-2 mb-1">
+                  <label className="block text-xs font-bold text-[#5F5A54] mb-1">
                     {t('maxScoreLabel')}
                   </label>
                   <input
                     type="number"
                     min={1}
                     max={1000}
+                    dir="ltr"
                     value={maxScore}
                     onChange={(e) => setMaxScore(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-lg border border-[#E6DDD2] text-sm font-bold"
@@ -571,7 +623,7 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
               )}
             </div>
 
-            <div className="rounded-xl border border-[#E6DDD2] p-3.5 space-y-2">
+            <div className="space-y-2">
               <label className="block text-xs font-bold text-[#5F5A54]">{t('latePolicyLabel')}</label>
               <label className="flex items-start gap-2 text-xs font-semibold cursor-pointer">
                 <input
@@ -591,6 +643,8 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
                 />
                 <span>{t('allowLate')}</span>
               </label>
+            </div>
+          </div>
             </div>
           </div>
         </div>
@@ -613,6 +667,17 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
             {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             {t('saveDraft')}
           </button>
+          {(!editing || editing.status !== 'published') && (
+            <button
+              type="button"
+              onClick={() => handleSave('published', true)}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#C46339]/40 bg-[#F6ECE4] hover:bg-[#edd9ca] disabled:opacity-60 text-[#C46339] text-xs font-extrabold cursor-pointer"
+            >
+              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {isRTL ? 'نشر + نسخة مسودة' : 'Publish + Keep Draft'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleSave('published')}

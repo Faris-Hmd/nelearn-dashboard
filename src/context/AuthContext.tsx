@@ -21,6 +21,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [roleInfo, setRoleInfo] = useState<AuthRoleInfo | null>(null);
+  const resolvedUserIdRef = React.useRef<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>(() => {
     const saved = localStorage.getItem('nelearn_dash_lang');
@@ -36,6 +37,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [lang, isRTL]);
 
   async function resolveRole(userId: string, email: string) {
+    resolvedUserIdRef.current = userId;
     setAuthError(null);
     const { data: adminRow } = await supabase
       .from('admins')
@@ -100,11 +102,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
       if (!session?.user) {
+        resolvedUserIdRef.current = null;
         setRoleInfo(null);
         setLoading(false);
+      } else if (
+        event === 'TOKEN_REFRESHED' ||
+        resolvedUserIdRef.current === session.user.id
+      ) {
+        // Same user already resolved — never flip loading=true and unmount the app
+        return;
       } else {
         setLoading(true);
         resolveRole(session.user.id, session.user.email || '');
@@ -131,6 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   async function signOut() {
+    resolvedUserIdRef.current = null;
     invalidateCache();
     await supabase.auth.signOut();
     setRoleInfo(null);

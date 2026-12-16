@@ -49,6 +49,7 @@ export interface HomeworkRow {
   created_by_doctor_id: number | null;
   title: string;
   title_ar: string | null;
+  category?: 'lecture' | 'lab' | 'practice';
   description: string | null;
   attachment_r2_key: string | null;
   attachment_filename: string | null;
@@ -64,6 +65,8 @@ export interface HomeworkRow {
   due_at: string;
   allow_late: boolean;
   status: HomeworkStatus;
+  is_archived?: boolean;
+  term_label?: string | null;
   created_at: string;
   updated_at: string;
   courses?: {
@@ -143,7 +146,7 @@ export interface ChapterRow {
   chapter_number: number | null;
   order_index: number;
   title: string;
-  content_type?: ChapterContentType;
+  category?: ChapterContentType;
   published_at: string | null;
   created_at: string;
 }

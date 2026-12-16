@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Archive,
   Calendar,
+  Copy,
   Edit3,
   FileSpreadsheet,
   FileText,
@@ -9,6 +11,7 @@ import {
   Loader2,
   Plus,
   Printer,
+  Send,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -17,8 +20,9 @@ import { useAuth } from '../context/AuthContext';
 import { HomeworkModal } from '../components/HomeworkModal';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { downloadXlsx, openPrintableReport } from '../lib/exportGrades';
-import { supabase } from '../lib/supabase';
+import { callEdgeFunction, supabase } from '../lib/supabase';
 import type {
+  ChapterContentType,
   CourseRow,
   EnrolledStudentRow,
   HomeworkGroupMemberRow,
@@ -43,12 +47,16 @@ export const HomeworksPage: React.FC = () => {
   const [homeworks, setHomeworks] = useState<HomeworkRow[]>([]);
   const [subCounts, setSubCounts] = useState<Record<number, number>>({});
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [publishingId, setPublishingId] = useState<number | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'pdf' | null>(null);
 
   const [courseFilter, setCourseFilter] = useState<number>(initialCourseId);
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ChapterContentType>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | HomeworkStatus>('all');
+  const [showArchived, setShowArchived] = useState(false);
   const [modalOpen, setModalOpen] = useState(searchParams.get('new') === '1');
   const [editing, setEditing] = useState<HomeworkRow | null>(null);
+  const [duplicateFrom, setDuplicateFrom] = useState<HomeworkRow | null>(null);
 
   const loadData = useCallback(async () => {
     const [cRes, hRes, sRes] = await Promise.all([
@@ -83,13 +91,44 @@ export const HomeworksPage: React.FC = () => {
     }
   }, [searchParams, setSearchParams]);
 
+  const archivedCount = useMemo(
+    () => homeworks.filter((hw) => Boolean(hw.is_archived)).length,
+    [homeworks],
+  );
+
   const filtered = useMemo(() => {
     return homeworks.filter((hw) => {
+      if (!showArchived && hw.is_archived) return false;
       if (courseFilter && hw.course_id !== courseFilter) return false;
+      if (categoryFilter !== 'all' && (hw.category ?? 'lecture') !== categoryFilter) return false;
       if (statusFilter !== 'all' && hw.status !== statusFilter) return false;
       return true;
     });
-  }, [homeworks, courseFilter, statusFilter]);
+  }, [homeworks, showArchived, courseFilter, categoryFilter, statusFilter]);
+
+  async function handlePublishDraft(hw: HomeworkRow) {
+    if (new Date(hw.due_at).getTime() <= Date.now()) {
+      setDuplicateFrom(null);
+      setEditing(hw);
+      setModalOpen(true);
+      return;
+    }
+    setPublishingId(hw.id);
+    try {
+      const { error } = await supabase
+        .from('homeworks')
+        .update({ status: 'published', is_archived: false })
+        .eq('id', hw.id);
+      if (error) throw error;
+      await callEdgeFunction('homework-notify', {
+        action: 'publish_homework',
+        homework_id: hw.id,
+      }).catch(() => {});
+      await refreshNow();
+    } finally {
+      setPublishingId(null);
+    }
+  }
 
   async function handleDelete(hw: HomeworkRow) {
     if (!window.confirm(t('deleteHwConfirm'))) return;
@@ -105,7 +144,7 @@ export const HomeworksPage: React.FC = () => {
   async function buildCourseMatrix(cId: number) {
     const course = courses.find((c) => c.id === cId);
     const courseHws = homeworks
-      .filter((h) => h.course_id === cId)
+      .filter((h) => h.course_id === cId && (showArchived || !h.is_archived))
       .sort((a, b) => new Date(a.due_at).getTime() - new Date(b.due_at).getTime());
 
     const { data: targets } = await supabase
@@ -256,6 +295,28 @@ export const HomeworksPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-1.5">
+          {(['all', 'lecture', 'lab', 'practice'] as const).map((ct) => (
+            <button
+              key={ct}
+              onClick={() => setCategoryFilter(ct)}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                categoryFilter === ct
+                  ? 'bg-[#C46339] text-white'
+                  : 'bg-[#FAF7F2] text-[#5F5A54] hover:bg-[#F6ECE4]'
+              }`}
+            >
+              {ct === 'all'
+                ? t('allContentTypes')
+                : ct === 'lecture'
+                  ? t('chapterTypeLecture')
+                  : ct === 'lab'
+                    ? t('chapterTypeLab')
+                    : t('chapterTypePractice')}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
           {(['all', 'published', 'draft', 'closed'] as const).map((st) => (
             <button
               key={st}
@@ -275,6 +336,20 @@ export const HomeworksPage: React.FC = () => {
                     : t('statusClosed')}
             </button>
           ))}
+          {archivedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                showArchived
+                  ? 'bg-[#1B1B1B] text-white'
+                  : 'bg-[#FAF7F2] text-[#5F5A54] hover:bg-[#F6ECE4]'
+              }`}
+            >
+              <Archive className="w-3 h-3" />
+              <span>{isRTL ? `المؤرشفة (${archivedCount})` : `Archived (${archivedCount})`}</span>
+            </button>
+          )}
         </div>
 
         {courseFilter > 0 && (
@@ -333,6 +408,21 @@ export const HomeworksPage: React.FC = () => {
                       </span>
                       <span
                         className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                          (hw.category ?? 'lecture') === 'lab'
+                            ? 'bg-[#E3F2FD] text-[#1565C0]'
+                            : (hw.category ?? 'lecture') === 'practice'
+                              ? 'bg-[#E6F7EE] text-[#00A450]'
+                              : 'bg-[#F6ECE4] text-[#C46339]'
+                        }`}
+                      >
+                        {(hw.category ?? 'lecture') === 'lab'
+                          ? t('chapterTypeLab')
+                          : (hw.category ?? 'lecture') === 'practice'
+                            ? t('chapterTypePractice')
+                            : t('chapterTypeLecture')}
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
                           hw.status === 'published'
                             ? 'bg-[#E6F7EE] text-[#00A450]'
                             : hw.status === 'draft'
@@ -346,6 +436,12 @@ export const HomeworksPage: React.FC = () => {
                             ? t('statusDraft')
                             : t('statusClosed')}
                       </span>
+                      {hw.is_archived && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FAF7F2] border border-[#E6DDD2] text-[#5F5A54]">
+                          <Archive className="w-3 h-3" />
+                          {hw.term_label || (isRTL ? 'مؤرشف' : 'Archived')}
+                        </span>
+                      )}
                       {hw.submission_mode === 'group' && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#F6ECE4] text-[#C46339]">
                           <Users className="w-3 h-3" />
@@ -357,6 +453,18 @@ export const HomeworksPage: React.FC = () => {
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() => {
+                          setEditing(null);
+                          setDuplicateFrom(hw);
+                          setModalOpen(true);
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-[#F6ECE4] text-[#C46339] cursor-pointer"
+                        title={isRTL ? 'نسخ لفصل جديد' : 'Duplicate for new term'}
+                      >
+                        <Copy className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          setDuplicateFrom(null);
                           setEditing(hw);
                           setModalOpen(true);
                         }}
@@ -407,12 +515,29 @@ export const HomeworksPage: React.FC = () => {
                   <span className="text-xs font-extrabold text-[#1A1A1A]">
                     {count} {hw.submission_mode === 'group' ? t('teamsLabel') : t('submissionsLabel')}
                   </span>
-                  <Link
-                    to={`/homeworks/${hw.id}`}
-                    className="px-3.5 py-2 rounded-xl bg-[#1B1B1B] hover:bg-[#333] text-white text-xs font-bold transition-colors"
-                  >
-                    {t('openGrading')}
-                  </Link>
+                  <div className="flex items-center gap-2">
+                    {hw.status === 'draft' && (
+                      <button
+                        type="button"
+                        disabled={publishingId === hw.id}
+                        onClick={() => void handlePublishDraft(hw)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-60 text-white text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        {publishingId === hw.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isRTL ? 'نشر' : 'Publish'}</span>
+                      </button>
+                    )}
+                    <Link
+                      to={`/homeworks/${hw.id}`}
+                      className="px-3.5 py-2 rounded-xl bg-[#1B1B1B] hover:bg-[#333] text-white text-xs font-bold transition-colors"
+                    >
+                      {t('openGrading')}
+                    </Link>
+                  </div>
                 </div>
               </div>
             );
@@ -425,7 +550,11 @@ export const HomeworksPage: React.FC = () => {
         courses={courses}
         initialCourseId={courseFilter || undefined}
         editing={editing}
-        onClose={() => setModalOpen(false)}
+        duplicateFrom={duplicateFrom}
+        onClose={() => {
+          setModalOpen(false);
+          setDuplicateFrom(null);
+        }}
         onSaved={() => void refreshNow()}
       />
     </div>

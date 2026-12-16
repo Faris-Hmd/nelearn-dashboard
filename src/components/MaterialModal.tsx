@@ -85,7 +85,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
       setPageCount('');
       setNotifyStudents(Boolean(chapter?.published_at));
     }
-  }, [open, editing, chapter]);
+  }, [open, editing?.id, chapter?.id]);
 
   if (!open || !course || !chapter) return null;
 

@@ -27,6 +27,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { DelayedConfirmButton } from '../components/DelayedConfirmButton';
 import { LoadingBar, LoadingPanel } from '../components/LoadingIndicator';
 import { MaterialModal } from '../components/MaterialModal';
 import { useAuth } from '../context/AuthContext';
@@ -85,6 +86,7 @@ export const CourseMaterialsPage: React.FC = () => {
   const [contentTypeFilter, setContentTypeFilter] = useState<'all' | ChapterContentType>('all');
   const [chPublishNow, setChPublishNow] = useState(true);
   const [chNotifyStudents, setChNotifyStudents] = useState(true);
+  const [chAutoTitle, setChAutoTitle] = useState(true);
   const [chBusy, setChBusy] = useState(false);
   const [chErr, setChErr] = useState<string | null>(null);
 
@@ -150,7 +152,7 @@ export const CourseMaterialsPage: React.FC = () => {
 
     const { data: chData } = await supabase
       .from('chapters')
-      .select('id, course_id, chapter_number, order_index, title, content_type, published_at, created_at')
+      .select('id, course_id, chapter_number, order_index, title, category, published_at, created_at')
       .eq('course_id', activeId)
       .order('order_index', { ascending: true })
       .order('chapter_number', { ascending: true })
@@ -220,10 +222,79 @@ export const CourseMaterialsPage: React.FC = () => {
     setSearchParams(searchParams, { replace: true });
   }
 
+  function getNextChapterNumber(category: ChapterContentType, excludeChapterId?: number) {
+    const sameCat = chapters.filter(
+      (c) => (c.category ?? 'lecture') === category && c.id !== excludeChapterId,
+    );
+    if (sameCat.length === 0) return 1;
+    return (
+      sameCat.reduce((m, c) => Math.max(m, c.chapter_number ?? c.order_index ?? 0), 0) + 1
+    );
+  }
+
+  function getAutoChapterTitle(category: ChapterContentType, num: number) {
+    if (isRTL) {
+      const femOrd = [
+        '',
+        'الأولى',
+        'الثانية',
+        'الثالثة',
+        'الرابعة',
+        'الخامسة',
+        'السادسة',
+        'السابعة',
+        'الثامنة',
+        'التاسعة',
+        'العاشرة',
+      ];
+      const mascOrd = [
+        '',
+        'الأول',
+        'الثاني',
+        'الثالث',
+        'الرابع',
+        'الخامس',
+        'السادس',
+        'السابع',
+        'الثامن',
+        'التاسع',
+        'العاشر',
+      ];
+      if (category === 'lab') {
+        return num <= 10 ? `المعمل ${mascOrd[num]}` : `المعمل ${num}`;
+      }
+      if (category === 'practice') {
+        return num <= 10 ? `التمارين ${femOrd[num]}` : `التمارين ${num}`;
+      }
+      return num <= 10 ? `المحاضرة ${femOrd[num]}` : `المحاضرة ${num}`;
+    }
+
+    const enOrd = [
+      '',
+      'First',
+      'Second',
+      'Third',
+      'Fourth',
+      'Fifth',
+      'Sixth',
+      'Seventh',
+      'Eighth',
+      'Ninth',
+      'Tenth',
+    ];
+    const typeWord =
+      category === 'lab' ? 'Lab' : category === 'practice' ? 'Practice' : 'Lecture';
+    return num <= 10 ? `${enOrd[num]} ${typeWord}` : `${typeWord} ${num}`;
+  }
+
   function openNewChapterModal() {
+    const initialType: ChapterContentType =
+      contentTypeFilter === 'all' ? 'lecture' : contentTypeFilter;
+    const nextNum = getNextChapterNumber(initialType);
     setEditingChapter(null);
-    setChTitle('');
-    setChContentType(contentTypeFilter === 'all' ? 'lecture' : contentTypeFilter);
+    setChContentType(initialType);
+    setChTitle(getAutoChapterTitle(initialType, nextNum));
+    setChAutoTitle(true);
     setChPublishNow(true);
     setChNotifyStudents(true);
     setChErr(null);
@@ -233,7 +304,8 @@ export const CourseMaterialsPage: React.FC = () => {
   function openEditChapterModal(ch: ChapterRow) {
     setEditingChapter(ch);
     setChTitle(ch.title);
-    setChContentType(ch.content_type ?? 'lecture');
+    setChContentType(ch.category ?? 'lecture');
+    setChAutoTitle(false);
     setChPublishNow(Boolean(ch.published_at));
     setChNotifyStudents(false);
     setChErr(null);
@@ -241,9 +313,8 @@ export const CourseMaterialsPage: React.FC = () => {
   }
 
   async function persistChapterOrder(ordered: ChapterRow[]) {
-    const startsWithZero = ordered[0]?.chapter_number === 0;
     const updates = ordered.map((ch, idx) => {
-      const nextNum = startsWithZero ? idx : idx + 1;
+      const nextNum = idx + 1;
       return supabase
         .from('chapters')
         .update({ chapter_number: nextNum, order_index: nextNum })
@@ -252,13 +323,17 @@ export const CourseMaterialsPage: React.FC = () => {
     await Promise.all(updates);
   }
 
-  async function handleMoveChapter(index: number, delta: -1 | 1) {
+  async function handleMoveChapter(chapterId: number, delta: -1 | 1) {
+    const targetChapter = chapters.find((c) => c.id === chapterId);
+    if (!targetChapter) return;
+    const cat = targetChapter.category ?? 'lecture';
+    const catList = chapters.filter((c) => (c.category ?? 'lecture') === cat);
+    const index = catList.findIndex((c) => c.id === chapterId);
     const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= chapters.length) return;
-    const ch = chapters[index];
-    setBusyChapterId(ch.id);
+    if (index < 0 || targetIdx < 0 || targetIdx >= catList.length) return;
+    setBusyChapterId(chapterId);
     try {
-      const reordered = [...chapters];
+      const reordered = [...catList];
       const [moved] = reordered.splice(index, 1);
       reordered.splice(targetIdx, 0, moved);
       await persistChapterOrder(reordered);
@@ -306,15 +381,32 @@ export const CourseMaterialsPage: React.FC = () => {
         const publishedAt = chPublishNow
           ? editingChapter.published_at ?? new Date().toISOString()
           : null;
+        const prevCat = editingChapter.category ?? 'lecture';
+        const categoryChanged = prevCat !== chContentType;
+        const nextNumForCat = categoryChanged
+          ? getNextChapterNumber(chContentType, editingChapter.id)
+          : undefined;
         const { error } = await supabase
           .from('chapters')
           .update({
             title: cleanTitle,
-            content_type: chContentType,
+            category: chContentType,
             published_at: publishedAt,
+            ...(categoryChanged && nextNumForCat !== undefined
+              ? { chapter_number: nextNumForCat, order_index: nextNumForCat }
+              : {}),
           })
           .eq('id', editingChapter.id);
         if (error) throw error;
+
+        if (categoryChanged) {
+          const oldRemaining = chapters.filter(
+            (c) => c.id !== editingChapter.id && (c.category ?? 'lecture') === prevCat,
+          );
+          if (oldRemaining.length > 0) {
+            await persistChapterOrder(oldRemaining);
+          }
+        }
 
         if (!wasPublished && chPublishNow && chNotifyStudents) {
           await callEdgeFunction('course-notify', {
@@ -325,10 +417,7 @@ export const CourseMaterialsPage: React.FC = () => {
           }).catch(() => {});
         }
       } else {
-        const nextNum =
-          chapters.length === 0
-            ? 1
-            : chapters.reduce((m, c) => Math.max(m, c.chapter_number ?? c.order_index ?? 0), 0) + 1;
+        const nextNum = getNextChapterNumber(chContentType);
         const publishedAt = chPublishNow ? new Date().toISOString() : null;
         const { data: inserted, error } = await supabase
           .from('chapters')
@@ -337,7 +426,7 @@ export const CourseMaterialsPage: React.FC = () => {
             chapter_number: nextNum,
             order_index: nextNum,
             title: cleanTitle,
-            content_type: chContentType,
+            category: chContentType,
             published_at: publishedAt,
           })
           .select('id')
@@ -360,7 +449,13 @@ export const CourseMaterialsPage: React.FC = () => {
       setChapterModalOpen(false);
       await refreshNow();
     } catch (e2) {
-      setChErr(e2 instanceof Error ? e2.message : 'Failed to save chapter');
+      const msg =
+        e2 instanceof Error
+          ? e2.message
+          : typeof e2 === 'object' && e2 !== null && 'message' in e2
+            ? String((e2 as { message: unknown }).message)
+            : 'Failed to save chapter';
+      setChErr(msg);
     } finally {
       setChBusy(false);
     }
@@ -404,7 +499,10 @@ export const CourseMaterialsPage: React.FC = () => {
             if (m.r2_key) await deleteCourseMaterialFile(selectedCourse.id, m.r2_key);
           }
           await supabase.from('chapters').delete().eq('id', ch.id);
-          const remaining = chapters.filter((c) => c.id !== ch.id);
+          const chCat = ch.category ?? 'lecture';
+          const remaining = chapters.filter(
+            (c) => c.id !== ch.id && (c.category ?? 'lecture') === chCat,
+          );
           if (remaining.length > 0) {
             await persistChapterOrder(remaining);
           }
@@ -580,12 +678,15 @@ export const CourseMaterialsPage: React.FC = () => {
             </button>
           </div>
           {chapters
-            .filter((ch) => contentTypeFilter === 'all' || (ch.content_type ?? 'lecture') === contentTypeFilter)
-            .map((ch, chIdx) => {
+            .filter((ch) => contentTypeFilter === 'all' || (ch.category ?? 'lecture') === contentTypeFilter)
+            .map((ch) => {
             const chMats = materialsByChapter.get(ch.id) ?? [];
             const chSize = chMats.reduce((s, m) => s + (m.size_bytes ?? 0), 0);
             const isOpen = Boolean(expanded[ch.id]);
             const isPub = Boolean(ch.published_at);
+            const chCat = ch.category ?? 'lecture';
+            const catList = chapters.filter((item) => (item.category ?? 'lecture') === chCat);
+            const catIdx = catList.findIndex((item) => item.id === ch.id);
 
             return (
               <div
@@ -603,7 +704,15 @@ export const CourseMaterialsPage: React.FC = () => {
                     onClick={() => setExpanded((p) => ({ ...p, [ch.id]: !p[ch.id] }))}
                     className="flex items-center gap-2.5 sm:gap-3 text-start min-w-0 flex-1 cursor-pointer"
                   >
-                    <span className="w-8 h-8 rounded-xl bg-[#1B1B1B] text-[#E59F52] text-xs font-extrabold flex items-center justify-center shrink-0">
+                    <span
+                      className={`w-8 h-8 rounded-xl text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                        chCat === 'lab'
+                          ? 'bg-[#E3F2FD] text-[#1565C0]'
+                          : chCat === 'practice'
+                            ? 'bg-[#E6F7EE] text-[#00A450]'
+                            : 'bg-[#F6ECE4] text-[#C46339]'
+                      }`}
+                    >
                       {String(ch.chapter_number ?? ch.order_index).padStart(2, '0')}
                     </span>
                     <div className="min-w-0 flex-1">
@@ -611,6 +720,15 @@ export const CourseMaterialsPage: React.FC = () => {
                         <h3 className="font-extrabold text-sm sm:text-base text-[#1A1A1A] truncate">
                           {ch.title}
                         </h3>
+                        {contentTypeFilter === 'all' && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#F6ECE4] text-[#C46339]">
+                            {chCat === 'lab'
+                              ? t('chapterTypeLab')
+                              : chCat === 'practice'
+                                ? t('chapterTypePractice')
+                                : t('chapterTypeLecture')}
+                          </span>
+                        )}
                         <span
                           className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
                             isPub
@@ -638,8 +756,8 @@ export const CourseMaterialsPage: React.FC = () => {
                       <div className="inline-flex items-center rounded-lg border border-[#E6DDD2] bg-white overflow-hidden">
                         <button
                           type="button"
-                          disabled={chIdx === 0 || busyChapterId === ch.id}
-                          onClick={() => handleMoveChapter(chIdx, -1)}
+                          disabled={catIdx <= 0 || busyChapterId === ch.id}
+                          onClick={() => handleMoveChapter(ch.id, -1)}
                           title={t('moveUpLabel')}
                           className="p-1.5 text-[#5F5A54] hover:bg-[#FAF7F2] hover:text-[#1A1A1A] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                         >
@@ -647,8 +765,8 @@ export const CourseMaterialsPage: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          disabled={chIdx === chapters.length - 1 || busyChapterId === ch.id}
-                          onClick={() => handleMoveChapter(chIdx, 1)}
+                          disabled={catIdx < 0 || catIdx >= catList.length - 1 || busyChapterId === ch.id}
+                          onClick={() => handleMoveChapter(ch.id, 1)}
                           title={t('moveDownLabel')}
                           className="p-1.5 border-s border-[#E6DDD2] text-[#5F5A54] hover:bg-[#FAF7F2] hover:text-[#1A1A1A] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                         >
@@ -889,15 +1007,35 @@ export const CourseMaterialsPage: React.FC = () => {
                 </div>
               )}
               <div>
-                <label className="block text-xs font-bold text-[#5F5A54] mb-1">
-                  {t('chapterTitleLabel')}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-[#5F5A54]">
+                    {t('chapterTitleLabel')}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextNum = editingChapter
+                        ? (editingChapter.category ?? 'lecture') === chContentType
+                          ? (editingChapter.chapter_number ?? editingChapter.order_index ?? 1)
+                          : getNextChapterNumber(chContentType, editingChapter.id)
+                        : getNextChapterNumber(chContentType);
+                      setChTitle(getAutoChapterTitle(chContentType, nextNum));
+                      setChAutoTitle(true);
+                    }}
+                    className="text-[11px] font-bold text-[#C46339] hover:underline cursor-pointer"
+                  >
+                    {isRTL ? 'تسمية تلقائية' : 'Auto name'}
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
                   value={chTitle}
-                  onChange={(e) => setChTitle(e.target.value)}
-                  placeholder={isRTL ? 'مثال: المحاضرة 01: المقدمة' : 'e.g. Lecture 01: Introduction'}
+                  onChange={(e) => {
+                    setChTitle(e.target.value);
+                    setChAutoTitle(false);
+                  }}
+                  placeholder={isRTL ? 'مثال: المحاضرة الأولى' : 'e.g. First Lecture'}
                   className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm"
                 />
                 <p className="text-[11px] text-[#5F5A54] mt-1">{t('autoOrderHint')}</p>
@@ -908,7 +1046,13 @@ export const CourseMaterialsPage: React.FC = () => {
                 </label>
                 <select
                   value={chContentType}
-                  onChange={(e) => setChContentType(e.target.value as ChapterContentType)}
+                  onChange={(e) => {
+                    const nextType = e.target.value as ChapterContentType;
+                    setChContentType(nextType);
+                    if (!editingChapter && chAutoTitle) {
+                      setChTitle(getAutoChapterTitle(nextType, getNextChapterNumber(nextType)));
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm bg-white"
                 >
                   <option value="lecture">{t('chapterTypeLecture')}</option>
@@ -1012,11 +1156,11 @@ export const CourseMaterialsPage: React.FC = () => {
               >
                 {t('cancel')}
               </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
+              <DelayedConfirmButton
+                delaySeconds={3}
+                busy={deleteBusy}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] text-white text-xs font-extrabold cursor-pointer"
               >
                 {deleteBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1024,7 +1168,7 @@ export const CourseMaterialsPage: React.FC = () => {
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 {deleteBusy ? t('deletingLabel') : t('deleteLabel')}
-              </button>
+              </DelayedConfirmButton>
             </div>
           </div>
         </div>

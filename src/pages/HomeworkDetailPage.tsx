@@ -112,28 +112,54 @@ export const HomeworkDetailPage: React.FC = () => {
     }>;
     const enrolledAcc: EnrolledStudentRow[] = [];
     const seen = new Set<string>();
-    for (const tg of targets) {
-      if (!tg.cohorts) continue;
-      const { data: studs } = await supabase
+    const subsList = (subRes.data ?? []) as HomeworkSubmissionRow[];
+    const memList = (memRes.data ?? []) as HomeworkGroupMemberRow[];
+
+    if (!hwRow.is_archived) {
+      for (const tg of targets) {
+        if (!tg.cohorts) continue;
+        const { data: studs } = await supabase
+          .from('students')
+          .select('student_id, full_name, department_id, semester, status')
+          .eq('department_id', tg.cohorts.department_id)
+          .eq('semester', tg.cohorts.semester)
+          .eq('status', 'active')
+          .order('full_name');
+        for (const s of (studs ?? []) as EnrolledStudentRow[]) {
+          if (!seen.has(s.student_id)) {
+            seen.add(s.student_id);
+            enrolledAcc.push(s);
+          }
+        }
+      }
+    }
+
+    const extraIds = Array.from(
+      new Set([
+        ...subsList.map((s) => s.student_id),
+        ...memList.map((m) => m.student_id),
+      ]),
+    ).filter((id) => !seen.has(id));
+
+    if (extraIds.length > 0) {
+      const { data: extraStuds } = await supabase
         .from('students')
         .select('student_id, full_name, department_id, semester, status')
-        .eq('department_id', tg.cohorts.department_id)
-        .eq('semester', tg.cohorts.semester)
-        .eq('status', 'active')
-        .order('full_name');
-      for (const s of (studs ?? []) as EnrolledStudentRow[]) {
+        .in('student_id', extraIds);
+      for (const s of (extraStuds ?? []) as EnrolledStudentRow[]) {
         if (!seen.has(s.student_id)) {
           seen.add(s.student_id);
           enrolledAcc.push(s);
         }
       }
     }
+
     enrolledAcc.sort((a, b) => a.full_name.localeCompare(b.full_name));
 
     setStudents(enrolledAcc);
     setGroups((grpRes.data ?? []) as HomeworkGroupRow[]);
-    setMembers((memRes.data ?? []) as HomeworkGroupMemberRow[]);
-    setSubmissions((subRes.data ?? []) as HomeworkSubmissionRow[]);
+    setMembers(memList);
+    setSubmissions(subsList);
   }, [hwId]);
 
   const realtimeTables = useMemo<RealtimeTableWatch[]>(
