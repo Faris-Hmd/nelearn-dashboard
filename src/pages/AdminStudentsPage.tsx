@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
-  ArrowRightLeft,
-  CheckCircle2,
   ChevronDown,
   Edit3,
   GraduationCap,
@@ -20,9 +18,9 @@ import {
 } from 'lucide-react';
 import { ActionMenu } from '../components/ActionMenu';
 import { CopyBadge } from '../components/CopyBadge';
+import { DelayedConfirmButton } from '../components/DelayedConfirmButton';
 import { InfoPopover } from '../components/InfoPopover';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
-import { MoveCohortModal } from '../components/MoveCohortModal';
 import { StatCard } from '../components/StatCard';
 import { StatusDotTooltip } from '../components/StatusDotTooltip';
 import { useAuth } from '../context/AuthContext';
@@ -156,9 +154,9 @@ export const AdminStudentsPage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<StudentAdminRow | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  const editFormRef = useRef<HTMLFormElement>(null);
+
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [moveModalOpen, setMoveModalOpen] = useState(false);
-  const [moveSuccessMsg, setMoveSuccessMsg] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     const cached = getCached<StudentsCachePayload>(cacheKey);
@@ -470,7 +468,13 @@ export const AdminStudentsPage: React.FC = () => {
       invalidateCache('cohorts:');
       await refreshNow();
     } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : 'Failed to save student');
+      const msg =
+        e2 instanceof Error
+          ? e2.message
+          : typeof e2 === 'object' && e2 !== null && 'message' in e2
+            ? String((e2 as { message: unknown }).message)
+            : 'Failed to save student';
+      setErr(msg || 'Failed to save student');
     } finally {
       setBusy(false);
     }
@@ -629,39 +633,14 @@ export const AdminStudentsPage: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A]">{t('studentsAdminTitle')}</h1>
           <p className="hidden sm:block text-xs text-[#5F5A54] mt-1">{t('studentsAdminSub')}</p>
         </div>
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setMoveSuccessMsg(null);
-              setMoveModalOpen(true);
-            }}
-            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-white hover:bg-[#F6ECE4] hover:text-[#C46339] text-[#1A1A1A] text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <ArrowRightLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">{isRTL ? 'نقل فرقة' : 'Move Cohort'}</span>
-          </button>
-          <button
-            onClick={openAddModal}
-            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap"
-          >
-            <UserPlus className="w-4 h-4" />
-            {t('addStudentBtn')}
-          </button>
-        </div>
+        <button
+          onClick={openAddModal}
+          className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold cursor-pointer shrink-0 whitespace-nowrap"
+        >
+          <UserPlus className="w-4 h-4" />
+          {t('addStudentBtn')}
+        </button>
       </div>
-
-      {moveSuccessMsg && (
-        <div className="rounded-xl bg-[#E6F7EE] border border-[#00A450]/20 text-[#00A450] text-xs font-bold px-4 py-3 flex items-center justify-between gap-2">
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            {moveSuccessMsg}
-          </span>
-          <button type="button" onClick={() => setMoveSuccessMsg(null)} className="cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -1172,9 +1151,15 @@ export const AdminStudentsPage: React.FC = () => {
       </table>
 
       {/* Add / Edit Student Modal */}
-      {modalOpen && (
+      {modalOpen && (() => {
+        const cohortChanged = Boolean(
+          editing &&
+            (editing.semester !== studentSemester || editing.department_id !== studentDeptId),
+        );
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
+            ref={editFormRef}
             onSubmit={handleSaveStudent}
             className="bg-white rounded-2xl border border-[#E6DDD2] w-full max-w-md overflow-hidden shadow-2xl"
           >
@@ -1263,6 +1248,17 @@ export const AdminStudentsPage: React.FC = () => {
                 </div>
               </div>
 
+              {cohortChanged && (
+                <div className="rounded-xl bg-[#FFF4E0] border border-[#D08030]/40 text-[#8D5500] text-xs font-bold px-3 py-2.5 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#D08030] shrink-0 mt-0.5" />
+                  <span>
+                    {isRTL
+                      ? 'تنبيه: تغيير الفصل أو القسم سينقل الطالب إلى فرقة أخرى ويزيل مجموعته المعملية الحالية.'
+                      : 'Alert: Changing semester or department moves this student to another cohort and resets their lab subgroup.'}
+                  </span>
+                </div>
+              )}
+
               {!editing && (
                 <div>
                   <label className="block text-xs font-bold text-[#5F5A54] mb-1">{t('password')}</label>
@@ -1289,18 +1285,32 @@ export const AdminStudentsPage: React.FC = () => {
               >
                 {t('cancel')}
               </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C46339] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
-              >
-                {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {busy ? t('saving') : t('saveStudentBtn')}
-              </button>
+              {cohortChanged ? (
+                <DelayedConfirmButton
+                  key={`${editing?.student_id}-${studentSemester}-${studentDeptId}`}
+                  delaySeconds={3}
+                  busy={busy}
+                  onClick={() => editFormRef.current?.requestSubmit()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C46339] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {busy ? t('saving') : t('saveStudentBtn')}
+                </DelayedConfirmButton>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C46339] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {busy ? t('saving') : t('saveStudentBtn')}
+                </button>
+              )}
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
       {/* Reset Password Modal */}
       {pwTarget && (
@@ -1386,11 +1396,11 @@ export const AdminStudentsPage: React.FC = () => {
               >
                 {t('cancel')}
               </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
+              <DelayedConfirmButton
+                delaySeconds={3}
+                busy={deleteBusy}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] text-white text-xs font-extrabold cursor-pointer"
               >
                 {deleteBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1398,38 +1408,11 @@ export const AdminStudentsPage: React.FC = () => {
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 {deleteBusy ? t('deletingLabel') : t('deleteLabel')}
-              </button>
+              </DelayedConfirmButton>
             </div>
           </div>
         </div>
       )}
-      <MoveCohortModal
-        open={moveModalOpen}
-        onClose={() => setMoveModalOpen(false)}
-        onMoved={async ({ action, movedStudents, repeatingStudents, fromSemester, toSemester, repeatSemester, entryYear: movedYear }) => {
-          const repeatNote =
-            repeatingStudents > 0 && repeatSemester
-              ? isRTL
-                ? `، وإرجاع ${repeatingStudents} طالب (إعادة سنة) للفصل ${repeatSemester}`
-                : `, and moved ${repeatingStudents} repeating student(s) to Semester ${repeatSemester}`
-              : '';
-          setMoveSuccessMsg(
-            action === 'graduate'
-              ? isRTL
-                ? `تم تخريج ${movedStudents} طالب من الفصل ${fromSemester}${movedYear ? ` (دفعة ${movedYear})` : ''}${repeatNote} ومزامنة الفِرَق بنجاح.`
-                : `Graduated ${movedStudents} students from Semester ${fromSemester}${movedYear ? ` (${movedYear} intake)` : ''}${repeatNote} and synced cohorts.`
-              : isRTL
-                ? `تم نقل ${movedStudents} طالب من الفصل ${fromSemester} إلى الفصل ${toSemester}${movedYear ? ` (دفعة ${movedYear})` : ''}${repeatNote} ومزامنة الفِرَق بنجاح.`
-                : `Moved ${movedStudents} students from Semester ${fromSemester} to Semester ${toSemester}${movedYear ? ` (${movedYear} intake)` : ''}${repeatNote} and synced cohorts.`,
-          );
-          invalidateCache('students:');
-          invalidateCache('cohorts:');
-          invalidateCache('graduates:');
-          await refreshNow();
-        }}
-        initialFromSemester={semFilter !== 'all' ? Number(semFilter) : 1}
-        initialEntryYear={yearFilter !== 'all' ? Number(yearFilter) : null}
-      />
     </div>
   );
 };

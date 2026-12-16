@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { DelayedConfirmButton } from '../components/DelayedConfirmButton';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { StatCard } from '../components/StatCard';
 import { useAuth } from '../context/AuthContext';
@@ -446,13 +447,14 @@ export const AdminRoomsPage: React.FC = () => {
               >
                 {t('cancel')}
               </button>
-              <button
-                disabled={busy}
+              <DelayedConfirmButton
+                delaySeconds={3}
+                busy={busy}
                 onClick={() => void handleDeleteRoom()}
-                className="px-4 py-2 rounded-xl bg-[#C62828] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] text-white text-sm font-bold cursor-pointer"
               >
                 {isRTL ? 'حذف' : 'Delete'}
-              </button>
+              </DelayedConfirmButton>
             </div>
           </div>
         </div>

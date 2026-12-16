@@ -32,7 +32,7 @@ export function useRealtimeSync({
   enabled = true,
   initialSilent = false,
   debounceMs = 250,
-  focusThrottleMs = 2000,
+  focusThrottleMs = 15000,
   fallbackPollMs = 30000,
   periodicRefreshMs,
 }: UseRealtimeSyncOptions) {
@@ -172,12 +172,10 @@ export function useRealtimeSync({
       void runLoad(true);
     };
 
-    window.addEventListener('focus', maybePullOnFocus);
     window.addEventListener('online', maybePullOnFocus);
     document.addEventListener('visibilitychange', maybePullOnFocus);
 
     return () => {
-      window.removeEventListener('focus', maybePullOnFocus);
       window.removeEventListener('online', maybePullOnFocus);
       document.removeEventListener('visibilitychange', maybePullOnFocus);
     };

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ActionMenu } from '../components/ActionMenu';
+import { DelayedConfirmButton } from '../components/DelayedConfirmButton';
 import { InfoPopover } from '../components/InfoPopover';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { StatCard } from '../components/StatCard';
@@ -1197,11 +1198,11 @@ export const AdminCoursesPage: React.FC = () => {
               >
                 {t('cancel')}
               </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
+              <DelayedConfirmButton
+                delaySeconds={3}
+                busy={deleteBusy}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] text-white text-xs font-extrabold cursor-pointer"
               >
                 {deleteBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1209,7 +1210,7 @@ export const AdminCoursesPage: React.FC = () => {
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 {deleteBusy ? t('deletingLabel') : t('deleteLabel')}
-              </button>
+              </DelayedConfirmButton>
             </div>
           </div>
         </div>

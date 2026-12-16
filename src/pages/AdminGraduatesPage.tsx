@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { ActionMenu } from '../components/ActionMenu';
 import { CopyBadge } from '../components/CopyBadge';
+import { DelayedConfirmButton } from '../components/DelayedConfirmButton';
 import { InfoPopover } from '../components/InfoPopover';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { StatCard } from '../components/StatCard';
@@ -67,6 +68,7 @@ export const AdminGraduatesPage: React.FC = () => {
   // Delete Confirmation Modal
   const [deleteTarget, setDeleteTarget] = useState<StudentAdminRow | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<StudentAdminRow | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -271,6 +273,7 @@ export const AdminGraduatesPage: React.FC = () => {
         .update({ status: 'active', semester: 10, graduated_at: null } as Record<string, unknown>)
         .eq('student_id', s.student_id);
       if (error) throw error;
+      setRestoreTarget(null);
       invalidateCache('graduates:');
       invalidateCache('students:');
       invalidateCache('cohorts:');
@@ -309,6 +312,7 @@ export const AdminGraduatesPage: React.FC = () => {
         student_id: deleteTarget.student_id,
       });
       setDeleteTarget(null);
+      setRestoreTarget(null);
       invalidateCache('graduates:');
       invalidateCache('students:');
       invalidateCache('cohorts:');
@@ -380,7 +384,7 @@ export const AdminGraduatesPage: React.FC = () => {
               icon: RotateCcw,
               iconClassName: 'text-[#D08030]',
               disabled: restoringId === s.student_id,
-              onClick: () => void handleRestoreToSem10(s),
+              onClick: () => setRestoreTarget(s),
             },
             {
               label: t('resetPasswordBtn'),
@@ -782,6 +786,69 @@ export const AdminGraduatesPage: React.FC = () => {
         </div>
       )}
 
+      {/* Restore to Sem 10 Confirmation Modal */}
+      {restoreTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#E6DDD2] w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 bg-[#1B1B1B] text-white border-b-[3px] border-[#D08030] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-[#E59F52]" />
+                <h3 className="font-extrabold text-base">
+                  {isRTL ? 'إرجاع الطالب إلى الفصل 10' : 'Restore Student to Semester 10'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={restoringId === restoreTarget.student_id}
+                onClick={() => setRestoreTarget(null)}
+                className="cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-2.5">
+              <p className="text-sm font-bold text-[#1A1A1A]">
+                {isRTL
+                  ? 'هل تريد إعادة تفعيل هذا الخريج وإرجاعه إلى الفصل الدراسي 10؟'
+                  : 'Reactivate this graduate and restore them to Semester 10?'}
+              </p>
+              <div className="rounded-xl bg-[#FAF7F2] border border-[#E6DDD2] px-3.5 py-2.5 text-xs font-extrabold text-[#1A1A1A]">
+                {restoreTarget.full_name} ({restoreTarget.student_id})
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-[#FAF7F2] border-t border-[#E6DDD2] flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={restoringId === restoreTarget.student_id}
+                onClick={() => setRestoreTarget(null)}
+                className="px-4 py-2 rounded-xl border border-[#E6DDD2] bg-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {t('cancel')}
+              </button>
+              <DelayedConfirmButton
+                delaySeconds={3}
+                busy={restoringId === restoreTarget.student_id}
+                onClick={() => void handleRestoreToSem10(restoreTarget)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs font-extrabold cursor-pointer"
+              >
+                {restoringId === restoreTarget.student_id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                {restoringId === restoreTarget.student_id
+                  ? isRTL
+                    ? 'جاري الإرجاع...'
+                    : 'Restoring...'
+                  : isRTL
+                    ? 'تأكيد الإرجاع'
+                    : 'Confirm Restore'}
+              </DelayedConfirmButton>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Confirmation Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -815,11 +882,11 @@ export const AdminGraduatesPage: React.FC = () => {
               >
                 {t('cancel')}
               </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
+              <DelayedConfirmButton
+                delaySeconds={3}
+                busy={deleteBusy}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C62828] hover:bg-[#a91f1f] text-white text-xs font-extrabold cursor-pointer"
               >
                 {deleteBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -827,7 +894,7 @@ export const AdminGraduatesPage: React.FC = () => {
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 {deleteBusy ? t('deletingLabel') : t('deleteLabel')}
-              </button>
+              </DelayedConfirmButton>
             </div>
           </div>
         </div>

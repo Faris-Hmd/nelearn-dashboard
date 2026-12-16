@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowRightLeft,
   BookOpen,
+  CalendarCheck2,
   CheckCircle2,
   GraduationCap,
   Layers,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { MoveCohortModal } from '../components/MoveCohortModal';
+import { RolloverModal } from '../components/RolloverModal';
 import { StatCard } from '../components/StatCard';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
@@ -45,6 +47,7 @@ export const AdminCohortsPage: React.FC = () => {
   const [deptFilter, setDeptFilter] = useState<number>(0);
   const [semFilter, setSemFilter] = useState<number>(0);
   const [moveSemester, setMoveSemester] = useState<number | null>(null);
+  const [rolloverOpen, setRolloverOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -177,14 +180,24 @@ export const AdminCohortsPage: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A]">{t('cohortsAdminTitle')}</h1>
           <p className="hidden sm:block text-xs text-[#5F5A54] mt-1">{t('cohortsAdminSub')}</p>
         </div>
-        <button
-          disabled={syncing}
-          onClick={() => void handleSyncFromStudents()}
-          className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
-        >
-          {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-          {syncing ? t('syncingCohorts') : t('syncCohortsBtn')}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setRolloverOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#1B1B1B] hover:bg-[#333] text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <CalendarCheck2 className="w-4 h-4 text-[#E59F52]" />
+            <span>{isRTL ? 'ترحيل الفصل' : 'Term Rollover'}</span>
+          </button>
+          <button
+            disabled={syncing}
+            onClick={() => void handleSyncFromStudents()}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
+          >
+            {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+            {syncing ? t('syncingCohorts') : t('syncCohortsBtn')}
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -282,7 +295,7 @@ export const AdminCohortsPage: React.FC = () => {
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 hover:bg-[#C46339] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-extrabold text-[#3B332B] cursor-pointer transition-colors"
                           >
                             <ArrowRightLeft className="w-3 h-3" />
-                            <span>{isRTL ? 'نقل الفصل' : 'Move Sem'}</span>
+                            <span>{isRTL ? 'دمج / نقل' : 'Merge / Move'}</span>
                           </button>
                         </div>
                       </div>
@@ -304,7 +317,7 @@ export const AdminCohortsPage: React.FC = () => {
                         key={c.id}
                         className={`${isMutedGroup ? 'bg-[#FAF7F2]/60 hover:bg-[#F6EFE6]/80' : 'bg-white hover:bg-[#FAF7F2]/60'} ${isEmpty ? 'opacity-60' : ''} transition-colors`}
                       >
-                        <td className="px-3 sm:px-4 py-3 font-bold text-[#1A1A1A]">
+                        <td className="px-3 sm:px-4 py-3 font-bold text-xs sm:text-sm text-[#1A1A1A]">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span>{deptLabel}</span>
                             {dept?.code && (
@@ -321,7 +334,7 @@ export const AdminCohortsPage: React.FC = () => {
                           {sgs.length === 0 ? (
                             <span className="text-xs text-[#5F5A54]">—</span>
                           ) : (
-                            <div className="flex flex-wrap gap-1">
+                            <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
                               {sgs.map((sg) => (
                                 <span
                                   key={sg.id}
@@ -394,6 +407,23 @@ export const AdminCohortsPage: React.FC = () => {
           await refreshNow();
         }}
         initialFromSemester={moveSemester ?? 1}
+      />
+
+      <RolloverModal
+        open={rolloverOpen}
+        onClose={() => setRolloverOpen(false)}
+        onSuccess={async (res) => {
+          setMsg(
+            isRTL
+              ? `تم الترحيل الشامل بنجاح: تخريج ${res.graduated_students} طالب، ترقية ${res.advanced_students} طالب، أرشفة ${res.archived_homeworks} واجب و${res.archived_timetables} جدول.`
+              : `Rollover complete: graduated ${res.graduated_students}, advanced ${res.advanced_students}, archived ${res.archived_homeworks} homework(s) and ${res.archived_timetables} timetable(s).`,
+          );
+          invalidateCache('cohorts:');
+          invalidateCache('students:');
+          invalidateCache('graduates:');
+          invalidateCache('overview:');
+          await refreshNow();
+        }}
       />
     </div>
   );
