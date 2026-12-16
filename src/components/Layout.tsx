@@ -13,6 +13,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   ShieldCheck,
   Users,
@@ -24,6 +26,7 @@ import { NelearnLogo } from './NelearnLogo';
 export const Layout: React.FC = () => {
   const { roleInfo, isRTL, t, toggleLang, signOut } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const navSections = [
     ...(roleInfo?.role === 'admin'
@@ -138,6 +141,14 @@ export const Layout: React.FC = () => {
           >
             <Menu className="w-5 h-5" />
           </button>
+          <button
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            className="hidden lg:inline-flex p-2 rounded-lg hover:bg-white/10 cursor-pointer"
+            title={sidebarCollapsed ? (isRTL ? 'إظهار القائمة' : 'Expand sidebar') : (isRTL ? 'طي القائمة' : 'Collapse sidebar')}
+            aria-label="Toggle sidebar"
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+          </button>
           <NelearnLogo size="sm" variant="dark" />
         </div>
 
@@ -188,11 +199,13 @@ export const Layout: React.FC = () => {
 
       <div className="flex flex-1 min-w-0">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:block w-64 shrink-0 no-print">
-          <div className="sticky top-[60px] h-[calc(100vh-60px)] flex flex-col bg-[#1B1B1B] text-white">
-            <SidebarNav />
-          </div>
-        </aside>
+        {!sidebarCollapsed && (
+          <aside className="hidden lg:block w-64 shrink-0 no-print">
+            <div className="sticky top-[60px] h-[calc(100vh-60px)] flex flex-col bg-[#1B1B1B] text-white">
+              <SidebarNav />
+            </div>
+          </aside>
+        )}
 
         {/* Mobile Drawer */}
         <div
@@ -263,7 +276,11 @@ export const Layout: React.FC = () => {
         </div>
 
         {/* Main Content */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main
+          className={`flex-1 min-w-0 p-4 sm:p-6 w-full mx-auto ${
+            sidebarCollapsed ? 'lg:p-4 max-w-full' : 'lg:p-8 max-w-7xl'
+          }`}
+        >
           <Outlet />
         </main>
       </div>

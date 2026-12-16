@@ -18,7 +18,8 @@ import {
   X,
 } from 'lucide-react';
 import { InfoPopover } from '../components/InfoPopover';
-import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
+import { LoadingBar, LoadingPanel } from '../components/LoadingIndicator';
+import { NelearnLogo } from '../components/NelearnLogo';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { buildDailySlots } from '../lib/scheduler/slots';
@@ -47,6 +48,8 @@ const TIMETABLE_TABLES = [
   { table: 'timetable_versions' },
   { table: 'timetable_sessions' },
   { table: 'timetable_settings' },
+  { table: 'cohorts' },
+  { table: 'cohort_subgroups' },
 ];
 
 export const AdminTimetablePage: React.FC = () => {
@@ -70,8 +73,11 @@ export const AdminTimetablePage: React.FC = () => {
   const [courseDoctors, setCourseDoctors] = useState<Array<{ course_id: number; doctor_id: number; session_type?: string }>>([]);
 
   // View controls
-  const [viewMode, setViewMode] = useState<ViewMode>('cohort');
+  const [viewMode, setViewMode] = useState<ViewMode>('semester');
   const [selectedEntityId, setSelectedEntityId] = useState<number>(0);
+  const [unscheduledDeptFilter, setUnscheduledDeptFilter] = useState<number>(0);
+  const [unscheduledCollapsed, setUnscheduledCollapsed] = useState<boolean>(false);
+  const [semesterEditMode, setSemesterEditMode] = useState<boolean>(true);
 
   // Action states
   const [generating, setGenerating] = useState(false);
@@ -98,6 +104,7 @@ export const AdminTimetablePage: React.FC = () => {
     | {
         kind: 'new';
         cohortId: number;
+        targetCohortIds?: number[];
         courseId: number;
         sessionType: SessionType;
         subgroupId: number | null;
@@ -109,12 +116,13 @@ export const AdminTimetablePage: React.FC = () => {
   >(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
-  // Shared Lecture Drop Confirmation Modal (when dropping a shared lecture onto an empty green cell)
+  // Shared Lecture / Practice Drop Confirmation Modal (when dropping a shared course onto an empty green cell)
   const [sharedDrop, setSharedDrop] = useState<{
     day: number;
     slotStart: string;
     slotEnd: string;
     courseId: number;
+    sessionType: SessionType;
     doctorId: number;
     primaryCohortId: number;
     eligibleCohorts: Array<{ cohort: CohortRow; free: boolean; alreadyScheduled: boolean }>;
@@ -132,6 +140,7 @@ export const AdminTimetablePage: React.FC = () => {
   const [addCourseId, setAddCourseId] = useState<number>(0);
   const [addSessionType, setAddSessionType] = useState<SessionType>('lecture');
   const [addRoomId, setAddRoomId] = useState<number>(0);
+  const [addExtraCohortIds, setAddExtraCohortIds] = useState<number[]>([]);
   const [addErr, setAddErr] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -280,10 +289,12 @@ export const AdminTimetablePage: React.FC = () => {
     });
   }, [settings]);
 
-  // Entity options for current viewMode
+  // Entity options for current viewMode (hide 0-student cohorts & empty semesters)
   const entityOptions = useMemo(() => {
     if (viewMode === 'cohort') {
-      return cohorts.map((c) => {
+      const activeCohorts = cohorts.filter((c) => c.student_count > 0);
+      const list = activeCohorts.length > 0 ? activeCohorts : cohorts;
+      return list.map((c) => {
         const d = deptById.get(c.department_id);
         const dn = d ? (isRTL ? d.name_ar || d.name_en : d.name_en) : String(c.department_id);
         return { id: c.id, label: `${dn} — ${t('semesterLabel')} ${c.semester} (${c.student_count})` };
@@ -296,7 +307,12 @@ export const AdminTimetablePage: React.FC = () => {
       }));
     }
     if (viewMode === 'semester') {
-      return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((s) => ({
+      const allSems = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+      const activeSems = allSems.filter((s) =>
+        cohorts.some((c) => c.semester === s && c.student_count > 0),
+      );
+      const list = activeSems.length > 0 ? activeSems : allSems;
+      return list.map((s) => ({
         id: s,
         label: `${t('semesterLabel')} ${s}`,
       }));
@@ -336,6 +352,16 @@ export const AdminTimetablePage: React.FC = () => {
       return false;
     });
   }, [sessions, viewMode, activeEntityId, cohortsBySession, cohortById]);
+
+  // All 6 departments paired with their cohort for the active semester (Semester view)
+  const semesterDeptColumns = useMemo(() => {
+    if (viewMode !== 'semester' || !activeEntityId) return [];
+    return departments.map((dept) => {
+      const cohort =
+        cohorts.find((c) => c.semester === activeEntityId && c.department_id === dept.id) ?? null;
+      return { dept, cohort };
+    });
+  }, [viewMode, activeEntityId, departments, cohorts]);
 
   if (roleInfo?.role !== 'admin') {
     return (
@@ -414,15 +440,19 @@ export const AdminTimetablePage: React.FC = () => {
         })),
         courseTargets,
         courseDoctors,
-        cohorts: cohorts.map((c) => ({
-          id: c.id,
-          department_id: c.department_id,
-          department_code: deptById.get(c.department_id)?.code ?? String(c.department_id),
-          semester: c.semester,
-          student_count: c.student_count,
-          target_active_days: c.target_active_days,
-          subgroups: sgByCohort.get(c.id) ?? [],
-        })),
+        cohorts: cohorts.map((c) => {
+          const cSgs = sgByCohort.get(c.id) ?? [];
+          const sgSum = cSgs.reduce((sum, sg) => sum + sg.student_count, 0);
+          return {
+            id: c.id,
+            department_id: c.department_id,
+            department_code: deptById.get(c.department_id)?.code ?? String(c.department_id),
+            semester: c.semester,
+            student_count: cSgs.length > 0 ? sgSum : c.student_count,
+            target_active_days: c.target_active_days,
+            subgroups: cSgs,
+          };
+        }),
       };
 
       const worker = new Worker(new URL('../workers/scheduler.worker.ts', import.meta.url), {
@@ -459,6 +489,7 @@ export const AdminTimetablePage: React.FC = () => {
         p_sessions: result.sessions,
         p_label: `Auto-Generated (${settings.split_mode})`,
         p_validation_summary: summary,
+        p_target_version_id: isDraft && selectedVersion ? selectedVersion.id : null,
       });
       if (error) throw error;
 
@@ -471,7 +502,13 @@ export const AdminTimetablePage: React.FC = () => {
       });
       await refreshNow();
     } catch (e2) {
-      setBanner({ kind: 'err', text: e2 instanceof Error ? e2.message : 'Generation failed' });
+      const msg =
+        e2 instanceof Error
+          ? e2.message
+          : typeof e2 === 'object' && e2 !== null && 'message' in e2
+            ? String((e2 as { message: unknown }).message)
+            : 'Generation failed';
+      setBanner({ kind: 'err', text: msg || 'Generation failed' });
     } finally {
       setGenerating(false);
     }
@@ -518,7 +555,13 @@ export const AdminTimetablePage: React.FC = () => {
       });
       await refreshNow();
     } catch (e2) {
-      setBanner({ kind: 'err', text: e2 instanceof Error ? e2.message : 'Clone failed' });
+      const msg =
+        e2 instanceof Error
+          ? e2.message
+          : typeof e2 === 'object' && e2 !== null && 'message' in e2
+            ? String((e2 as { message: unknown }).message)
+            : 'Clone failed';
+      setBanner({ kind: 'err', text: msg || 'Clone failed' });
     } finally {
       setActionBusy(false);
     }
@@ -747,6 +790,179 @@ export const AdminTimetablePage: React.FC = () => {
     courseTargets,
     sessionSubgroups,
     sessions,
+    courseDoctors,
+    doctorById,
+  ]);
+
+  // Unscheduled sessions tray for active semester in Draft mode (all 6 departments in that semester)
+  const unscheduledSemesterItems = useMemo(() => {
+    if (!isDraft || viewMode !== 'semester' || !activeEntityId) return [];
+    const semCohorts = semesterDeptColumns
+      .map((col) => col.cohort)
+      .filter((c): c is CohortRow => Boolean(c) && c!.student_count > 0);
+    if (semCohorts.length === 0) return [];
+
+    const sgsByCohort = new Map<number, CohortSubgroupRow[]>();
+    for (const sg of subgroups) {
+      const arr = sgsByCohort.get(sg.cohort_id) ?? [];
+      arr.push(sg);
+      sgsByCohort.set(sg.cohort_id, arr);
+    }
+
+    const placedByCourseCohortType = new Map<string, number>();
+    const placedLabByCourseSg = new Map<string, number>();
+    const ssgBySess = new Map<number, number[]>();
+    for (const ss of sessionSubgroups) {
+      const arr = ssgBySess.get(ss.session_id) ?? [];
+      arr.push(ss.subgroup_id);
+      ssgBySess.set(ss.session_id, arr);
+    }
+
+    for (const s of sessions) {
+      const cohIds = cohortsBySession.get(s.id) ?? [];
+      if (s.session_type === 'lab') {
+        for (const sgId of ssgBySess.get(s.id) ?? []) {
+          const k = `${s.course_id}-${sgId}`;
+          placedLabByCourseSg.set(k, (placedLabByCourseSg.get(k) ?? 0) + 1);
+        }
+      } else {
+        for (const cid of cohIds) {
+          const k = `${s.course_id}-${cid}-${s.session_type}`;
+          placedByCourseCohortType.set(k, (placedByCourseCohortType.get(k) ?? 0) + 1);
+        }
+      }
+    }
+
+    const resolveStaff = (courseId: number, st: SessionType): DoctorRow | null => {
+      const link =
+        courseDoctors.find((cd) => {
+          if (cd.course_id !== courseId) return false;
+          const d = doctorById.get(cd.doctor_id);
+          if (!d || !d.is_active) return false;
+          if (cd.session_type) return cd.session_type === st;
+          return st === 'lecture' ? d.staff_role !== 'teacher' : d.staff_role === 'teacher';
+        }) ??
+        courseDoctors.find((cd) => {
+          if (cd.course_id !== courseId) return false;
+          const d = doctorById.get(cd.doctor_id);
+          if (!d || !d.is_active) return false;
+          return st === 'lecture' ? d.staff_role !== 'teacher' : d.staff_role === 'teacher';
+        });
+      return link ? doctorById.get(link.doctor_id) ?? null : null;
+    };
+
+    const items: Array<{
+      key: string;
+      course: CourseRow;
+      sessionType: SessionType;
+      doctor: DoctorRow;
+      targetCohorts: CohortRow[];
+      primaryCohortId: number;
+      subgroup: CohortSubgroupRow | null;
+      studentCount: number;
+      sectionLabel: string | null;
+    }> = [];
+
+    for (const course of courses) {
+      const targetedCohorts = semCohorts.filter((c) =>
+        courseTargets.some(
+          (ct) =>
+            ct.course_id === course.id &&
+            (ct.cohort_id === c.id ||
+              (ct.department_id === c.department_id && ct.semester === c.semester)),
+        ),
+      );
+      if (targetedCohorts.length === 0) continue;
+
+      const reqLec = course.lecture_sessions_per_week ?? 1;
+      const reqPrac = course.practice_sessions_per_week ?? 0;
+      const reqLab = course.lab_sessions_per_week ?? 0;
+
+      const missingLecCohorts = targetedCohorts.filter(
+        (c) => (placedByCourseCohortType.get(`${course.id}-${c.id}-lecture`) ?? 0) < reqLec,
+      );
+      if (missingLecCohorts.length > 0) {
+        const doc = resolveStaff(course.id, 'lecture');
+        if (doc) {
+          const totalStudents = missingLecCohorts.reduce((sum, c) => {
+            const sgs = sgsByCohort.get(c.id) ?? [];
+            return sum + sgs.reduce((s, sg) => s + sg.student_count, 0);
+          }, 0);
+          items.push({
+            key: `sem-lec-${course.id}`,
+            course,
+            sessionType: 'lecture',
+            doctor: doc,
+            targetCohorts: missingLecCohorts,
+            primaryCohortId: missingLecCohorts[0].id,
+            subgroup: null,
+            studentCount: totalStudents,
+            sectionLabel: null,
+          });
+        }
+      }
+
+      const missingPracCohorts = targetedCohorts.filter(
+        (c) => (placedByCourseCohortType.get(`${course.id}-${c.id}-practice`) ?? 0) < reqPrac,
+      );
+      if (missingPracCohorts.length > 0) {
+        const doc = resolveStaff(course.id, 'practice');
+        if (doc) {
+          const totalStudents = missingPracCohorts.reduce((sum, c) => {
+            const sgs = sgsByCohort.get(c.id) ?? [];
+            return sum + sgs.reduce((s, sg) => s + sg.student_count, 0);
+          }, 0);
+          items.push({
+            key: `sem-prac-${course.id}`,
+            course,
+            sessionType: 'practice',
+            doctor: doc,
+            targetCohorts: missingPracCohorts,
+            primaryCohortId: missingPracCohorts[0].id,
+            subgroup: null,
+            studentCount: totalStudents,
+            sectionLabel: null,
+          });
+        }
+      }
+
+      if (reqLab > 0) {
+        const doc = resolveStaff(course.id, 'lab');
+        if (doc) {
+          for (const c of targetedCohorts) {
+            const cSgs = sgsByCohort.get(c.id) ?? [];
+            for (const sg of cSgs) {
+              if ((placedLabByCourseSg.get(`${course.id}-${sg.id}`) ?? 0) < reqLab) {
+                items.push({
+                  key: `sem-lab-${course.id}-${sg.id}`,
+                  course,
+                  sessionType: 'lab',
+                  doctor: doc,
+                  targetCohorts: [c],
+                  primaryCohortId: c.id,
+                  subgroup: sg,
+                  studentCount: sg.student_count,
+                  sectionLabel: cSgs.length > 1 ? sg.code : null,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return items;
+  }, [
+    isDraft,
+    viewMode,
+    activeEntityId,
+    semesterDeptColumns,
+    subgroups,
+    sessions,
+    sessionSubgroups,
+    cohortsBySession,
+    courses,
+    courseTargets,
     courseDoctors,
     doctorById,
   ]);
@@ -1112,15 +1328,304 @@ export const AdminTimetablePage: React.FC = () => {
     isRTL,
   ]);
 
-  async function handleDropOnCell(day: number, slotStart: string, slotEnd: string) {
+  // Drag-and-drop cell status for Semester view (keyed by `${day}-${slotStart}-${cohortId}`)
+  const semesterDragCellStatus = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        ok: boolean;
+        isSource: boolean;
+        roomId: number | null;
+        mergeSessionId: number | null;
+        reason: string;
+      }
+    >();
+    if (!isDraft || viewMode !== 'semester' || !dragItem) return map;
+
+    const days = settings?.working_days ?? [0, 1, 2, 3, 4];
+    const semCohorts = semesterDeptColumns
+      .map((col) => col.cohort)
+      .filter((c): c is CohortRow => Boolean(c) && c!.student_count > 0);
+
+    let ignoreSessionId = -1;
+    let sourceKey = '';
+    let doctorId = 0;
+    let courseId = 0;
+    let sessionType: SessionType = 'lecture';
+    let preferredRoomId: number | null = null;
+    let allowedCohortSet = new Set<number>();
+    let existingSessCohortIds: number[] = [];
+    let existingSessSgIds: number[] = [];
+    let existingStudentCount = 0;
+
+    if (dragItem.kind === 'existing') {
+      const sess = sessions.find((s) => s.id === dragItem.sessionId);
+      if (!sess) return map;
+      ignoreSessionId = sess.id;
+      sourceKey = `${sess.day_of_week}-${trimTime(sess.start_time)}`;
+      doctorId = sess.doctor_id;
+      courseId = sess.course_id;
+      sessionType = sess.session_type;
+      preferredRoomId = sess.room_id;
+      existingStudentCount = sess.student_count;
+      existingSessCohortIds = cohortsBySession.get(sess.id) ?? [];
+      allowedCohortSet = new Set(existingSessCohortIds);
+      existingSessSgIds = sessionSubgroups
+        .filter((ss) => ss.session_id === sess.id)
+        .map((ss) => ss.subgroup_id);
+    } else {
+      doctorId = dragItem.doctorId;
+      courseId = dragItem.courseId;
+      sessionType = dragItem.sessionType;
+      const targets = dragItem.targetCohortIds ?? [dragItem.cohortId];
+      allowedCohortSet = new Set(targets);
+    }
+
+    const doc = doctorById.get(doctorId);
+    const docLabel = doc ? `${doc.title ? `${doc.title} ` : ''}${doc.full_name}` : '';
+    const docAvailDays = doc?.available_days ?? [0, 1, 2, 3, 4];
+
+    for (const day of days) {
+      for (const slot of dailySlots) {
+        const slotSessions = sessions.filter(
+          (s) =>
+            s.id !== ignoreSessionId &&
+            s.day_of_week === day &&
+            trimTime(s.start_time) === slot.start_time,
+        );
+        const slotSessionIds = new Set(slotSessions.map((s) => s.id));
+        const busyRoomIds = new Set(slotSessions.map((s) => s.room_id));
+        const docBusySession = slotSessions.find((s) => s.doctor_id === doctorId);
+
+        for (const cohort of semCohorts) {
+          const cellKey = `${day}-${slot.start_time}-${cohort.id}`;
+
+          if (dragItem.kind === 'existing' && `${day}-${slot.start_time}` === sourceKey && allowedCohortSet.has(cohort.id)) {
+            map.set(cellKey, {
+              ok: true,
+              isSource: true,
+              roomId: preferredRoomId,
+              mergeSessionId: null,
+              reason: isRTL ? 'الموعد الحالي' : 'Current slot',
+            });
+            continue;
+          }
+
+          if (!allowedCohortSet.has(cohort.id)) {
+            map.set(cellKey, {
+              ok: false,
+              isSource: false,
+              roomId: null,
+              mergeSessionId: null,
+              reason: isRTL
+                ? 'هذا القسم غير مستهدف لهذا المقرر'
+                : 'Department is not targeted by this course',
+            });
+            continue;
+          }
+
+          if (!doc || !doc.is_active || !docAvailDays.includes(day)) {
+            map.set(cellKey, {
+              ok: false,
+              isSource: false,
+              roomId: null,
+              mergeSessionId: null,
+              reason: isRTL
+                ? `${docLabel} غير متاح يوم ${getDayLabel(day, true)}`
+                : `${docLabel} is not available on ${getDayLabel(day, false)}`,
+            });
+            continue;
+          }
+
+          const targetSgIds =
+            dragItem.kind === 'existing'
+              ? existingSessSgIds
+              : dragItem.subgroupId !== null
+                ? [dragItem.subgroupId]
+                : subgroups.filter((sg) => sg.cohort_id === cohort.id).map((sg) => sg.id);
+          const targetSgSet = new Set(targetSgIds);
+
+          const sgClash = sessionSubgroups.some(
+            (ss) => slotSessionIds.has(ss.session_id) && targetSgSet.has(ss.subgroup_id),
+          );
+          if (sgClash) {
+            map.set(cellKey, {
+              ok: false,
+              isSource: false,
+              roomId: null,
+              mergeSessionId: null,
+              reason: isRTL
+                ? 'القسم لديه جلسة أخرى في هذه الفترة'
+                : 'Department already has a session in this slot',
+            });
+            continue;
+          }
+
+          const cohortStudentCount =
+            dragItem.kind === 'existing'
+              ? existingStudentCount
+              : dragItem.subgroupId !== null
+                ? dragItem.studentCount
+                : subgroups
+                    .filter((sg) => sg.cohort_id === cohort.id)
+                    .reduce((sum, sg) => sum + sg.student_count, 0);
+
+          if (docBusySession) {
+            const canJoinShared =
+              dragItem.kind === 'new' &&
+              (sessionType === 'lecture' || sessionType === 'practice') &&
+              docBusySession.session_type === sessionType &&
+              docBusySession.course_id === courseId;
+
+            if (canJoinShared) {
+              const combinedCount = docBusySession.student_count + cohortStudentCount;
+              const currentRoom = roomById.get(docBusySession.room_id);
+              let mergeRoomId: number | null = null;
+              if (currentRoom && currentRoom.is_active && currentRoom.capacity >= combinedCount) {
+                mergeRoomId = currentRoom.id;
+              } else {
+                const biggerRoom = rooms
+                  .filter(
+                    (r) =>
+                      r.is_active &&
+                      r.type === 'lecture_hall' &&
+                      (!busyRoomIds.has(r.id) || r.id === docBusySession.room_id) &&
+                      r.capacity >= combinedCount,
+                  )
+                  .sort((a, b) => a.capacity - b.capacity)[0];
+                mergeRoomId = biggerRoom?.id ?? null;
+              }
+
+              if (mergeRoomId !== null) {
+                const mergeRoom = roomById.get(mergeRoomId);
+                map.set(cellKey, {
+                  ok: true,
+                  isSource: false,
+                  roomId: mergeRoomId,
+                  mergeSessionId: docBusySession.id,
+                  reason: isRTL
+                    ? `انضمام للجلسة المشتركة (${combinedCount} طالب · ${mergeRoom?.name_ar || mergeRoom?.name || ''})`
+                    : `Join shared session (${combinedCount} students · ${mergeRoom?.name || ''})`,
+                });
+              } else {
+                map.set(cellKey, {
+                  ok: false,
+                  isSource: false,
+                  roomId: null,
+                  mergeSessionId: null,
+                  reason: isRTL
+                    ? `لا توجد قاعة تسع العدد المشترك (${combinedCount} طالب)`
+                    : `No hall fits combined total (${combinedCount} students)`,
+                });
+              }
+              continue;
+            }
+
+            const busyCourse = courseById.get(docBusySession.course_id);
+            map.set(cellKey, {
+              ok: false,
+              isSource: false,
+              roomId: null,
+              mergeSessionId: null,
+              reason: isRTL
+                ? `${docLabel} مشغول بمقرر ${busyCourse?.code ?? ''} في هذه الفترة`
+                : `${docLabel} is busy with ${busyCourse?.code ?? 'another course'} in this slot`,
+            });
+            continue;
+          }
+
+          let chosenRoomId: number | null = null;
+          if (preferredRoomId && !busyRoomIds.has(preferredRoomId)) {
+            chosenRoomId = preferredRoomId;
+          } else {
+            const freeRoom = rooms
+              .filter(
+                (r) =>
+                  r.is_active &&
+                  !busyRoomIds.has(r.id) &&
+                  (sessionType === 'lab' ? r.type === 'lab' : r.type === 'lecture_hall') &&
+                  r.capacity >= cohortStudentCount,
+              )
+              .sort((a, b) => a.capacity - b.capacity)[0];
+            chosenRoomId = freeRoom?.id ?? null;
+          }
+
+          if (chosenRoomId !== null) {
+            const rObj = roomById.get(chosenRoomId);
+            map.set(cellKey, {
+              ok: true,
+              isSource: false,
+              roomId: chosenRoomId,
+              mergeSessionId: null,
+              reason: isRTL
+                ? `متاح · ${rObj?.name_ar || rObj?.name || ''}`
+                : `Available · ${rObj?.name || ''}`,
+            });
+          } else {
+            map.set(cellKey, {
+              ok: false,
+              isSource: false,
+              roomId: null,
+              mergeSessionId: null,
+              reason: isRTL
+                ? `لا توجد ${sessionType === 'lab' ? 'معامل' : 'قاعات'} متاحة بسعة ≥ ${cohortStudentCount}`
+                : `No free ${sessionType === 'lab' ? 'lab' : 'lecture hall'} with capacity ≥ ${cohortStudentCount}`,
+            });
+          }
+        }
+      }
+    }
+    return map;
+  }, [
+    isDraft,
+    viewMode,
+    dragItem,
+    settings,
+    semesterDeptColumns,
+    dailySlots,
+    sessions,
+    sessionSubgroups,
+    cohortsBySession,
+    subgroups,
+    doctorById,
+    rooms,
+    roomById,
+    courseById,
+    isRTL,
+  ]);
+
+  async function handleDropOnCell(
+    day: number,
+    slotStart: string,
+    slotEnd: string,
+    targetCohortId?: number,
+  ) {
     setDragOverKey(null);
     const currentDrag = dragItem;
     setDragItem(null);
     if (!isDraft || !currentDrag || !selectedVersion) return;
 
-    const cellKey = `${day}-${slotStart}`;
-    const status = dragCellStatus.get(cellKey);
+    const cellKey =
+      targetCohortId !== undefined ? `${day}-${slotStart}-${targetCohortId}` : `${day}-${slotStart}`;
+    const status =
+      targetCohortId !== undefined
+        ? semesterDragCellStatus.get(cellKey)
+        : dragCellStatus.get(cellKey);
     if (!status || !status.ok || status.isSource || !status.roomId) return;
+
+    const resolvedDrag =
+      currentDrag.kind === 'new' && targetCohortId !== undefined
+        ? {
+            ...currentDrag,
+            cohortId: targetCohortId,
+            studentCount:
+              currentDrag.subgroupId !== null
+                ? currentDrag.studentCount
+                : subgroups
+                    .filter((sg) => sg.cohort_id === targetCohortId)
+                    .reduce((sum, sg) => sum + sg.student_count, 0),
+          }
+        : currentDrag;
 
     // Case 1: Moving an existing session card
     if (currentDrag.kind === 'existing') {
@@ -1157,14 +1662,14 @@ export const AdminTimetablePage: React.FC = () => {
     }
 
     // Case 2: Joining an existing shared lecture in this exact cell
-    if (status.mergeSessionId) {
+    if (status.mergeSessionId && resolvedDrag.kind === 'new') {
       setActionBusy(true);
       setBanner(null);
       try {
         const existing = sessions.find((s) => s.id === status.mergeSessionId);
         if (!existing) return;
-        const cohortSgs = subgroups.filter((sg) => sg.cohort_id === currentDrag.cohortId);
-        const newTotal = existing.student_count + currentDrag.studentCount;
+        const cohortSgs = subgroups.filter((sg) => sg.cohort_id === resolvedDrag.cohortId);
+        const newTotal = existing.student_count + resolvedDrag.studentCount;
 
         const { error: uErr } = await supabase
           .from('timetable_sessions')
@@ -1215,12 +1720,12 @@ export const AdminTimetablePage: React.FC = () => {
       return;
     }
 
-    // Case 3: Dropping a NEW shared lecture onto an empty green cell -> offer multi-cohort selection!
-    if (currentDrag.sessionType === 'lecture') {
+    // Case 3: Dropping a NEW shared lecture/practice onto an empty green cell -> offer multi-cohort selection!
+    if (resolvedDrag.kind === 'new' && (resolvedDrag.sessionType === 'lecture' || resolvedDrag.sessionType === 'practice')) {
       const targetCohortIds = Array.from(
         new Set(
           courseTargets
-            .filter((ct) => ct.course_id === currentDrag.courseId)
+            .filter((ct) => ct.course_id === resolvedDrag.courseId)
             .map((ct) => ct.cohort_id),
         ),
       );
@@ -1232,14 +1737,14 @@ export const AdminTimetablePage: React.FC = () => {
         const busySgIds = new Set(
           sessionSubgroups.filter((ss) => slotSessIds.has(ss.session_id)).map((ss) => ss.subgroup_id),
         );
-        const lectureSessIds = new Set(
+        const sameTypeSessIds = new Set(
           sessions
-            .filter((s) => s.course_id === currentDrag.courseId && s.session_type === 'lecture')
+            .filter((s) => s.course_id === resolvedDrag.courseId && s.session_type === resolvedDrag.sessionType)
             .map((s) => s.id),
         );
         const scheduledSgIds = new Set(
           sessionSubgroups
-            .filter((ss) => lectureSessIds.has(ss.session_id))
+            .filter((ss) => sameTypeSessIds.has(ss.session_id))
             .map((ss) => ss.subgroup_id),
         );
 
@@ -1254,12 +1759,12 @@ export const AdminTimetablePage: React.FC = () => {
           });
 
         const otherUnscheduled = eligibleCohorts.filter(
-          (e) => e.cohort.id !== currentDrag.cohortId && !e.alreadyScheduled,
+          (e) => e.cohort.id !== resolvedDrag.cohortId && !e.alreadyScheduled,
         );
 
         if (otherUnscheduled.length > 0) {
           const preSelected = eligibleCohorts
-            .filter((e) => e.cohort.id === currentDrag.cohortId || (e.free && !e.alreadyScheduled))
+            .filter((e) => e.cohort.id === resolvedDrag.cohortId || (e.free && !e.alreadyScheduled))
             .map((e) => e.cohort.id);
           const totalStudents = preSelected.reduce(
             (sum, cid) => sum + (cohortById.get(cid)?.student_count ?? 0),
@@ -1280,11 +1785,12 @@ export const AdminTimetablePage: React.FC = () => {
             day,
             slotStart,
             slotEnd,
-            courseId: currentDrag.courseId,
-            doctorId: currentDrag.doctorId,
-            primaryCohortId: currentDrag.cohortId,
+            courseId: resolvedDrag.courseId,
+            sessionType: resolvedDrag.sessionType,
+            doctorId: resolvedDrag.doctorId,
+            primaryCohortId: resolvedDrag.cohortId,
             eligibleCohorts,
-            selectedCohortIds: bestHall ? preSelected : [currentDrag.cohortId],
+            selectedCohortIds: bestHall ? preSelected : [resolvedDrag.cohortId],
             roomId: bestHall?.id ?? status.roomId,
             err: null,
           });
@@ -1294,13 +1800,14 @@ export const AdminTimetablePage: React.FC = () => {
     }
 
     // Case 4: Single-cohort lecture / lab / practice -> schedule immediately in 1 drop!
+    if (resolvedDrag.kind !== 'new') return;
     setActionBusy(true);
     setBanner(null);
     try {
-      const cohortSgs = subgroups.filter((sg) => sg.cohort_id === currentDrag.cohortId);
+      const cohortSgs = subgroups.filter((sg) => sg.cohort_id === resolvedDrag.cohortId);
       const chosenSgs =
-        currentDrag.subgroupId !== null
-          ? cohortSgs.filter((sg) => sg.id === currentDrag.subgroupId)
+        resolvedDrag.subgroupId !== null
+          ? cohortSgs.filter((sg) => sg.id === resolvedDrag.subgroupId)
           : cohortSgs;
 
       const { data: inserted, error: sErr } = await supabase
@@ -1308,14 +1815,14 @@ export const AdminTimetablePage: React.FC = () => {
         .insert({
           version_id: selectedVersion.id,
           status: 'draft',
-          course_id: currentDrag.courseId,
-          doctor_id: currentDrag.doctorId,
+          course_id: resolvedDrag.courseId,
+          doctor_id: resolvedDrag.doctorId,
           room_id: status.roomId,
-          session_type: currentDrag.sessionType,
-          section_label: currentDrag.sectionLabel,
-          student_count: currentDrag.studentCount,
+          session_type: resolvedDrag.sessionType,
+          section_label: resolvedDrag.sectionLabel,
+          student_count: resolvedDrag.studentCount,
           split_groups: 1,
-          per_group_students: currentDrag.studentCount,
+          per_group_students: resolvedDrag.studentCount,
           per_group_minutes: null,
           day_of_week: day,
           start_time: slotStart,
@@ -1375,7 +1882,7 @@ export const AdminTimetablePage: React.FC = () => {
           course_id: sharedDrop.courseId,
           doctor_id: sharedDrop.doctorId,
           room_id: sharedDrop.roomId,
-          session_type: 'lecture',
+          session_type: sharedDrop.sessionType,
           section_label: null,
           student_count: totalStudents,
           split_groups: 1,
@@ -1603,6 +2110,23 @@ export const AdminTimetablePage: React.FC = () => {
     return m;
   }, [isDraft, viewMode, activeEntityId, settings, dailySlots, getCellOptions]);
 
+  const semesterCellOptionCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!isDraft || viewMode !== 'semester' || !activeEntityId) return m;
+    const days = settings?.working_days ?? [0, 1, 2, 3, 4];
+    for (const col of semesterDeptColumns) {
+      if (!col.cohort || col.cohort.student_count <= 0) continue;
+      for (const day of days) {
+        for (const slot of dailySlots) {
+          const opts = getCellOptions(day, slot.start_time, col.cohort.id);
+          const total = opts.validEntries.reduce((sum, e) => sum + e.validTypes.length, 0);
+          m.set(`${day}-${slot.start_time}-${col.cohort.id}`, total);
+        }
+      }
+    }
+    return m;
+  }, [isDraft, viewMode, activeEntityId, semesterDeptColumns, settings, dailySlots, getCellOptions]);
+
   const activeCellOptions = useMemo(() => {
     if (!addModalOpen || !addCohortId) return { validEntries: [], wholeStudentCount: 0 };
     return getCellOptions(addDay, addSlotStart, addCohortId);
@@ -1627,21 +2151,83 @@ export const AdminTimetablePage: React.FC = () => {
     );
   }, [selectedTypeEntry, addSubgroupId]);
 
+  // Other cohorts in the same semester that also target the selected lecture/practice and are free in this slot
+  const otherEligibleSemCohorts = useMemo(() => {
+    if (!addModalOpen || !addCohortId || !selectedCourseEntry || !selectedTypeEntry) return [];
+    if (selectedTypeEntry.type === 'lab') return [];
+    const primaryCohort = cohortById.get(addCohortId);
+    if (!primaryCohort) return [];
+
+    const course = selectedCourseEntry.course;
+    const st = selectedTypeEntry.type;
+    const reqCount = st === 'lecture' ? (course.lecture_sessions_per_week ?? 1) : (course.practice_sessions_per_week ?? 0);
+
+    const slotSessIds = new Set(
+      sessions
+        .filter((s) => s.day_of_week === addDay && trimTime(s.start_time) === addSlotStart)
+        .map((s) => s.id),
+    );
+    const busySgIds = new Set(
+      sessionSubgroups.filter((ss) => slotSessIds.has(ss.session_id)).map((ss) => ss.subgroup_id),
+    );
+
+    return cohorts.filter((c) => {
+      if (c.id === addCohortId || c.semester !== primaryCohort.semester) return false;
+      const targets = courseTargets.some(
+        (ct) =>
+          ct.course_id === course.id &&
+          (ct.cohort_id === c.id || (ct.department_id === c.department_id && ct.semester === c.semester)),
+      );
+      if (!targets) return false;
+      const cSgs = subgroups.filter((sg) => sg.cohort_id === c.id);
+      if (cSgs.length === 0 || !cSgs.every((sg) => !busySgIds.has(sg.id))) return false;
+      const placed = sessions.filter(
+        (s) =>
+          s.course_id === course.id &&
+          s.session_type === st &&
+          (cohortsBySession.get(s.id) ?? []).includes(c.id),
+      ).length;
+      return placed < reqCount;
+    });
+  }, [
+    addModalOpen,
+    addCohortId,
+    addDay,
+    addSlotStart,
+    selectedCourseEntry,
+    selectedTypeEntry,
+    cohortById,
+    cohorts,
+    courseTargets,
+    subgroups,
+    sessions,
+    sessionSubgroups,
+    cohortsBySession,
+  ]);
+
+  const activeExtraCohortIds = useMemo(() => {
+    const validSet = new Set(otherEligibleSemCohorts.map((c) => c.id));
+    return addExtraCohortIds.filter((cid) => validSet.has(cid));
+  }, [otherEligibleSemCohorts, addExtraCohortIds]);
+
   const resolvedFreeRooms = useMemo(() => {
     if (!selectedTypeEntry) return [];
+    const extraStudents = activeExtraCohortIds.reduce((sum, cid) => {
+      const sgs = subgroups.filter((sg) => sg.cohort_id === cid);
+      return sum + sgs.reduce((s, sg) => s + sg.student_count, 0);
+    }, 0);
     const count =
       selectedTypeEntry.type === 'lab'
         ? selectedLabSubgroup?.student_count ?? 0
-        : activeCellOptions.wholeStudentCount;
+        : activeCellOptions.wholeStudentCount + extraStudents;
     return selectedTypeEntry.freeRoomsForCount(count);
-  }, [selectedTypeEntry, selectedLabSubgroup, activeCellOptions.wholeStudentCount]);
+  }, [selectedTypeEntry, selectedLabSubgroup, activeCellOptions.wholeStudentCount, activeExtraCohortIds, subgroups]);
 
-  function openAddSessionModal(day: number, slotStart: string) {
+  function openAddSessionModal(day: number, slotStart: string, forcedCohortId?: number) {
     if (!isDraft) return;
     const defaultCohortId =
-      viewMode === 'cohort' && activeEntityId
-        ? activeEntityId
-        : cohorts[0]?.id ?? 0;
+      forcedCohortId ??
+      (viewMode === 'cohort' && activeEntityId ? activeEntityId : cohorts[0]?.id ?? 0);
 
     const opts = getCellOptions(day, slotStart, defaultCohortId);
     const firstEntry = opts.validEntries[0] ?? null;
@@ -1657,6 +2243,7 @@ export const AdminTimetablePage: React.FC = () => {
     setAddSessionType(firstType?.type ?? 'lecture');
     setAddSubgroupId(firstSg?.id ?? 0);
     setAddRoomId(firstRoom?.id ?? 0);
+    setAddExtraCohortIds([]);
     setAddErr(null);
     setAddModalOpen(true);
   }
@@ -1672,10 +2259,14 @@ export const AdminTimetablePage: React.FC = () => {
     }
 
     const cohortSgs = subgroups.filter((sg) => sg.cohort_id === addCohortId);
+    const extraSgs =
+      selectedTypeEntry.type === 'lab'
+        ? []
+        : subgroups.filter((sg) => activeExtraCohortIds.includes(sg.cohort_id));
     const chosenSgs =
       selectedTypeEntry.type === 'lab' && selectedLabSubgroup
         ? [selectedLabSubgroup]
-        : cohortSgs;
+        : [...cohortSgs, ...extraSgs];
 
     const studentCount = chosenSgs.reduce((sum, sg) => sum + sg.student_count, 0);
     const sectionLabel =
@@ -1802,8 +2393,8 @@ export const AdminTimetablePage: React.FC = () => {
   const workingDays = settings?.working_days ?? [0, 1, 2, 3, 4];
 
   return (
-    <div className="space-y-5">
-      <LoadingBar active={loading || refreshing || generating || publishing || actionBusy} />
+    <div className="space-y-3">
+      <LoadingBar active={!loading && (refreshing || generating || publishing || actionBusy)} />
 
       {/* Header & Main Actions */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 no-print">
@@ -1815,48 +2406,53 @@ export const AdminTimetablePage: React.FC = () => {
           <p className="hidden sm:block text-xs text-[#5F5A54] mt-1">{t('timetableSub')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             disabled={generating}
             onClick={() => void handleGenerateSchedule()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#C46339] hover:bg-[#b0552f] text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#C46339] hover:bg-[#b0552f] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
           >
-            {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            {generating ? t('generatingSchedule') : t('generateScheduleBtn')}
+            {generating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            {generating
+              ? isRTL ? 'جاري تعبئة الجلسات...' : 'Auto-filling...'
+              : isDraft
+                ? isRTL ? 'تعبئة الجلسات تلقائياً' : 'Auto-Fill Sessions'
+                : t('generateScheduleBtn')}
           </button>
 
-          {isDraft ? (
+          {isDraft && (
             <button
               disabled={publishing || sessions.length === 0}
               onClick={() => void handlePublish()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#00A450] hover:bg-[#008d44] text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#00A450] hover:bg-[#008d44] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
             >
-              {publishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              {publishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               {publishing ? t('publishingSchedule') : t('publishScheduleBtn')}
             </button>
-          ) : selectedVersion ? (
+          )}
+          {selectedVersion && (
             <button
               disabled={actionBusy}
               onClick={() => void handleCloneToDraft()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#FDF3E4] hover:bg-[#f8e6c8] text-[#8D5500] border border-[#D08030]/30 text-xs sm:text-sm font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FDF3E4] hover:bg-[#f8e6c8] text-[#8D5500] border border-[#D08030]/30 text-xs font-bold cursor-pointer disabled:opacity-60"
             >
-              <Copy className="w-4 h-4" />
-              {t('cloneToDraftBtn')}
+              <Copy className="w-3.5 h-3.5" />
+              {isRTL ? 'نسخ إلى مسودة جديدة' : 'Copy to New Draft'}
             </button>
-          ) : null}
+          )}
 
           <button
             onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#E6DDD2] hover:bg-[#FAF7F2] text-xs font-bold text-[#1A1A1A] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E6DDD2] hover:bg-[#FAF7F2] text-xs font-bold text-[#1A1A1A] cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-4 h-4 text-[#00A450]" />
+            <Download className="w-3.5 h-3.5 text-[#00A450]" />
             {t('exportTimetableExcel')}
           </button>
           <button
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#E6DDD2] hover:bg-[#FAF7F2] text-xs font-bold text-[#1A1A1A] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E6DDD2] hover:bg-[#FAF7F2] text-xs font-bold text-[#1A1A1A] cursor-pointer whitespace-nowrap"
           >
-            <Printer className="w-4 h-4 text-[#5F5A54]" />
+            <Printer className="w-3.5 h-3.5 text-[#5F5A54]" />
             {t('printTimetableBtn')}
           </button>
         </div>
@@ -1950,9 +2546,9 @@ export const AdminTimetablePage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
+              ['semester', t('viewModeSemester')],
               ['cohort', t('viewModeCohort')],
               ['department', t('viewModeDepartment')],
-              ['semester', t('viewModeSemester')],
               ['doctor', t('viewModeDoctor')],
               ['room', t('viewModeRoom')],
             ] as Array<[ViewMode, string]>
@@ -1962,6 +2558,7 @@ export const AdminTimetablePage: React.FC = () => {
               onClick={() => {
                 setViewMode(mode);
                 setSelectedEntityId(0);
+                setUnscheduledDeptFilter(0);
               }}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
                 viewMode === mode
@@ -1986,6 +2583,29 @@ export const AdminTimetablePage: React.FC = () => {
               </option>
             ))}
           </select>
+
+          {isDraft && viewMode === 'semester' && (
+            <div className="inline-flex rounded-xl border border-[#E6DDD2] bg-[#FAF7F2] p-0.5 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setSemesterEditMode(true)}
+                className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                  semesterEditMode ? 'bg-[#1B1B1B] text-white' : 'text-[#5F5A54] hover:text-[#1A1A1A]'
+                }`}
+              >
+                {isRTL ? 'وضع التعديل' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSemesterEditMode(false)}
+                className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                  !semesterEditMode ? 'bg-[#1B1B1B] text-white' : 'text-[#5F5A54] hover:text-[#1A1A1A]'
+                }`}
+              >
+                {isRTL ? 'وضع العرض' : 'View'}
+              </button>
+            </div>
+          )}
 
           {isDraft && (
             <button
@@ -2018,7 +2638,10 @@ export const AdminTimetablePage: React.FC = () => {
 
       {/* Floating Drag Feedback Toast (fixed bottom — zero layout shift on the table!) */}
       {dragItem && dragOverKey && (() => {
-        const st = dragCellStatus.get(dragOverKey);
+        const st =
+          viewMode === 'semester'
+            ? semesterDragCellStatus.get(dragOverKey)
+            : dragCellStatus.get(dragOverKey);
         if (!st) return null;
         return (
           <div
@@ -2034,30 +2657,198 @@ export const AdminTimetablePage: React.FC = () => {
         );
       })()}
 
-      {/* Main Content: Unscheduled Sidebar (when Draft + Cohort view) + Weekly Timetable Grid */}
+      {/* Main Content: Unscheduled Sidebar (when Draft + Cohort or Semester view) + Weekly Timetable Grid */}
       {loading ? (
-        <LoadingSpinner />
+        <LoadingPanel className="min-h-[360px]" />
       ) : (
+        (() => {
+          const showCohortSidebar = isDraft && viewMode === 'cohort' && unscheduledCohortItems.length > 0;
+          const filteredSemItems =
+            unscheduledDeptFilter === 0
+              ? unscheduledSemesterItems
+              : unscheduledSemesterItems.filter((item) =>
+                  item.targetCohorts.some((c) => c.department_id === unscheduledDeptFilter),
+                );
+          const showSemesterSidebar =
+            isDraft && viewMode === 'semester' && semesterEditMode && unscheduledSemesterItems.length > 0;
+          const hasSidebar = showCohortSidebar || showSemesterSidebar;
+          const totalUnscheduled = showSemesterSidebar
+            ? unscheduledSemesterItems.length
+            : unscheduledCohortItems.length;
+          return (
         <div
           className={
-            isDraft && viewMode === 'cohort' && unscheduledCohortItems.length > 0
-              ? 'grid grid-cols-1 xl:grid-cols-[270px_1fr] gap-4 items-start'
-              : ''
+            hasSidebar && !unscheduledCollapsed
+              ? 'grid grid-cols-1 xl:grid-cols-[230px_1fr] gap-2.5 items-start'
+              : 'space-y-2'
           }
         >
-          {isDraft && viewMode === 'cohort' && unscheduledCohortItems.length > 0 && (
-            <aside className="bg-white rounded-2xl border border-[#C46339]/35 p-3.5 space-y-2.5 xl:sticky xl:top-4 no-print">
-              <div>
-                <h3 className="text-xs font-extrabold text-[#C46339]">
-                  {isRTL
-                    ? `جلسات غير مجدولة (${unscheduledCohortItems.length})`
-                    : `Unscheduled Sessions (${unscheduledCohortItems.length})`}
-                </h3>
-                <p className="text-[11px] text-[#5F5A54] mt-0.5">
-                  {isRTL
-                    ? 'اسحب أي بطاقة وأفلتها في خلية خضراء'
-                    : 'Drag any card into a green cell'}
-                </p>
+          {hasSidebar && unscheduledCollapsed && (
+            <div className="flex justify-start no-print">
+              <button
+                type="button"
+                onClick={() => setUnscheduledCollapsed(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-[#C46339]/40 text-xs font-extrabold text-[#C46339] hover:bg-[#FDF3E4] cursor-pointer shadow-xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>
+                  {isRTL ? `الجلسات غير المجدولة (${totalUnscheduled})` : `Show Unscheduled (${totalUnscheduled})`}
+                </span>
+              </button>
+            </div>
+          )}
+          {showSemesterSidebar && !unscheduledCollapsed && (
+            <aside className="bg-white rounded-xl border border-[#C46339]/35 p-2.5 space-y-1.5 xl:sticky xl:top-2 no-print">
+              <div className="flex items-start justify-between gap-1">
+                <div>
+                  <h3 className="text-[11px] font-extrabold text-[#C46339]">
+                    {isRTL
+                      ? `جلسات الفصل ${activeEntityId} غير المجدولة (${filteredSemItems.length})`
+                      : `Sem ${activeEntityId} Unscheduled (${filteredSemItems.length})`}
+                  </h3>
+                  <p className="text-[10px] text-[#5F5A54]">
+                    {isRTL
+                      ? 'اسحب البطاقة وأفلتها في خلية القسم المستهدف'
+                      : 'Drag into a targeted green cell'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnscheduledCollapsed(true)}
+                  className="p-0.5 rounded hover:bg-[#FAF7F2] text-[#8A7F73] hover:text-[#1A1A1A] cursor-pointer shrink-0"
+                  title={isRTL ? 'إخفاء القائمة' : 'Collapse'}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setUnscheduledDeptFilter(0)}
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold cursor-pointer border ${
+                    unscheduledDeptFilter === 0
+                      ? 'bg-[#1B1B1B] text-white border-[#1B1B1B]'
+                      : 'bg-[#FAF7F2] text-[#5F5A54] border-[#E6DDD2]'
+                  }`}
+                >
+                  {isRTL ? 'الكل' : 'All'}
+                </button>
+                {semesterDeptColumns.map(({ dept }) => (
+                  <button
+                    key={dept.id}
+                    type="button"
+                    onClick={() => setUnscheduledDeptFilter(dept.id)}
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold cursor-pointer border ${
+                      unscheduledDeptFilter === dept.id
+                        ? 'bg-[#C46339] text-white border-[#C46339]'
+                        : 'bg-[#FAF7F2] text-[#5F5A54] border-[#E6DDD2]'
+                    }`}
+                  >
+                    {dept.code}
+                  </button>
+                ))}
+              </div>
+              <div className="space-y-1.5 max-h-[72vh] overflow-y-auto pe-0.5">
+                {filteredSemItems.map((item) => {
+                  const pillColors =
+                    item.sessionType === 'lab'
+                      ? 'bg-[#E3F2FD] border-[#1565C0]/35 text-[#0D47A1]'
+                      : item.sessionType === 'practice'
+                        ? 'bg-[#E8F5E9] border-[#2E7D32]/35 text-[#1B5E20]'
+                        : 'bg-[#FDF3E4] border-[#D08030]/40 text-[#7A4400]';
+                  const targetIds = item.targetCohorts.map((c) => c.id);
+                  const deptCodes = item.targetCohorts
+                    .map((c) => deptById.get(c.department_id)?.code ?? '')
+                    .filter(Boolean);
+                  return (
+                    <div
+                      key={item.key}
+                      draggable
+                      onDragStart={(e) => {
+                        setDragItem({
+                          kind: 'new',
+                          cohortId: item.primaryCohortId,
+                          targetCohortIds: targetIds,
+                          courseId: item.course.id,
+                          sessionType: item.sessionType,
+                          subgroupId: item.subgroup?.id ?? null,
+                          doctorId: item.doctor.id,
+                          studentCount: item.studentCount,
+                          sectionLabel: item.sectionLabel,
+                        });
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragEnd={() => {
+                        setDragItem(null);
+                        setDragOverKey(null);
+                      }}
+                      className={`rounded-lg border p-1.5 text-[10px] leading-tight cursor-grab active:cursor-grabbing hover:shadow-sm select-none transition-all ${pillColors}`}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-extrabold">
+                        <span className="inline-flex items-center gap-0.5" dir="ltr">
+                          <GripVertical className="w-3 h-3 opacity-60" />
+                          {item.course.code}
+                        </span>
+                        <span className="px-1 py-0.5 rounded bg-white/80 text-[9px]">
+                          {item.sessionType === 'lab'
+                            ? t('sessionTypeLab')
+                            : item.sessionType === 'practice'
+                              ? t('sessionTypePractice')
+                              : t('sessionTypeLecture')}
+                          {item.sectionLabel ? ` · ${item.sectionLabel}` : ''}
+                        </span>
+                      </div>
+                      <div className="font-bold text-[#1A1A1A] mt-0.5 truncate">
+                        {isRTL ? item.course.name_ar || item.course.name : item.course.name}
+                      </div>
+                      <div className="text-[9px] opacity-85 mt-0.5 space-y-0.5">
+                        <div className="truncate">
+                          {item.doctor.title ? `${item.doctor.title} ` : ''}
+                          {item.doctor.full_name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-0.5">
+                          {deptCodes.map((code) => (
+                            <span
+                              key={code}
+                              className="px-1 rounded bg-white/90 border border-black/10 text-[8px] font-extrabold text-[#1A1A1A]"
+                            >
+                              {code}
+                            </span>
+                          ))}
+                          <span className="ms-auto text-[9px] font-bold">
+                            {item.studentCount} {isRTL ? 'طالب' : 'std'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </aside>
+          )}
+          {showCohortSidebar && !unscheduledCollapsed && (
+            <aside className="bg-white rounded-xl border border-[#C46339]/35 p-2.5 space-y-1.5 xl:sticky xl:top-2 no-print">
+              <div className="flex items-start justify-between gap-1">
+                <div>
+                  <h3 className="text-xs font-extrabold text-[#C46339]">
+                    {isRTL
+                      ? `جلسات غير مجدولة (${unscheduledCohortItems.length})`
+                      : `Unscheduled Sessions (${unscheduledCohortItems.length})`}
+                  </h3>
+                  <p className="text-[11px] text-[#5F5A54] mt-0.5">
+                    {isRTL
+                      ? 'اسحب أي بطاقة وأفلتها في خلية خضراء'
+                      : 'Drag any card into a green cell'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnscheduledCollapsed(true)}
+                  className="p-0.5 rounded hover:bg-[#FAF7F2] text-[#8A7F73] hover:text-[#1A1A1A] cursor-pointer shrink-0"
+                  title={isRTL ? 'إخفاء القائمة' : 'Collapse'}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
               <div className="space-y-2 max-h-[65vh] overflow-y-auto pe-0.5">
                 {unscheduledCohortItems.map((item) => {
@@ -2146,8 +2937,305 @@ export const AdminTimetablePage: React.FC = () => {
             </aside>
           )}
 
-          <div className="bg-white rounded-2xl border border-[#E6DDD2] overflow-hidden min-w-0">
+          <div className="bg-white rounded-xl border border-[#E6DDD2] overflow-hidden min-w-0 print:hidden">
             <div className="overflow-x-auto">
+              {viewMode === 'semester' ? (
+                <table className="w-full min-w-[760px] lg:min-w-0 border-collapse table-fixed">
+                  <thead>
+                    <tr className="bg-[#FAF7F2] border-b border-[#E6DDD2]">
+                      <th className="w-12 px-1 py-1.5 text-[11px] font-extrabold text-[#5F5A54] text-center border-e border-[#E6DDD2] sticky start-0 z-10 bg-[#FAF7F2]">
+                        {isRTL ? 'اليوم' : 'Day'}
+                      </th>
+                      {dailySlots.map((slot) => (
+                        <th
+                          key={slot.start_time}
+                          dir="ltr"
+                          className="px-1 py-1.5 text-[11px] font-extrabold text-[#1A1A1A] text-center border-e last:border-e-0 border-[#E6DDD2]"
+                        >
+                          {slot.start_time}–{slot.end_time}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6DDD2]">
+                    {workingDays.map((day) => (
+                      <tr key={day}>
+                        <td className="px-1 py-1 text-[11px] font-extrabold text-[#1A1A1A] bg-[#FAF7F2] border-e border-[#E6DDD2] align-middle whitespace-nowrap text-center sticky start-0 z-10">
+                          {getDayLabel(day, isRTL, true)}
+                        </td>
+                        {dailySlots.map((slot) => {
+                          const slotSemSessions = visibleSessions.filter(
+                            (s) =>
+                              s.day_of_week === day &&
+                              trimTime(s.start_time) === slot.start_time,
+                          );
+
+                          // Keep every department in its fixed 3x2 grid position;
+                          // merge only consecutive departments in the same row that share the exact same single session.
+                          const rows: Array<typeof semesterDeptColumns> = [];
+                          for (let rIdx = 0; rIdx < semesterDeptColumns.length; rIdx += 3) {
+                            rows.push(semesterDeptColumns.slice(rIdx, rIdx + 3));
+                          }
+
+                          const renderSessionCard = (
+                            s: TimetableSessionRow,
+                            deptLabel: string,
+                            spanClass: string,
+                            keySuffix: string,
+                          ) => {
+                            const c = courseById.get(s.course_id);
+                            const r = roomById.get(s.room_id);
+                            const isSelectedSwap = swapFirstId === s.id;
+                            const cardColors =
+                              s.session_type === 'lab'
+                                ? 'bg-[#E3F2FD] border-[#1565C0]/30 text-[#0D47A1]'
+                                : s.session_type === 'practice'
+                                  ? 'bg-[#E8F5E9] border-[#2E7D32]/30 text-[#1B5E20]'
+                                  : 'bg-[#FDF3E4] border-[#D08030]/35 text-[#7A4400]';
+                            const typeTag =
+                              s.session_type === 'lab'
+                                ? isRTL ? 'م' : 'L'
+                                : s.session_type === 'practice'
+                                  ? isRTL ? 'ت' : 'P'
+                                  : '';
+                            return (
+                              <div
+                                key={`${s.id}-${keySuffix}`}
+                                draggable={isDraft && !swapMode}
+                                onDragStart={(e) => {
+                                  setDragItem({ kind: 'existing', sessionId: s.id });
+                                  e.dataTransfer.effectAllowed = 'move';
+                                }}
+                                onDragEnd={() => {
+                                  setDragItem(null);
+                                  setDragOverKey(null);
+                                }}
+                                onClick={() => void handleSessionClick(s)}
+                                title={`${deptLabel} — ${c ? (isRTL ? c.name_ar || c.name : c.name) : ''} · ${r ? (isRTL ? r.name_ar || r.name : r.name) : ''}`}
+                                className={`${spanClass} h-full w-full flex flex-col justify-between rounded border px-1 py-0.5 text-[10px] leading-tight transition-all ${cardColors} ${
+                                  isDraft ? 'cursor-grab active:cursor-grabbing hover:shadow-sm' : ''
+                                } ${isSelectedSwap ? 'ring-2 ring-[#C46339]' : ''} ${
+                                  dragItem?.kind === 'existing' && dragItem.sessionId === s.id ? 'opacity-45' : ''
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-0.5 text-[9px] font-extrabold opacity-80">
+                                  <span className="truncate">{deptLabel}</span>
+                                  {(typeTag || s.section_label) && (
+                                    <span className="px-1 rounded bg-white/75 text-[8px] shrink-0">
+                                      {typeTag}
+                                      {s.section_label ? `·${s.section_label}` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-bold text-[#1A1A1A] truncate mt-0.5">
+                                  {c ? (isRTL ? c.name_ar || c.name : c.name) : ''}
+                                </div>
+                                <div className="text-[9px] opacity-75 truncate">
+                                  {r ? (isRTL ? r.name_ar || r.name : r.name) : ''}
+                                </div>
+                              </div>
+                            );
+                          };
+
+                          const isSemEdit = isDraft && semesterEditMode;
+                          if (!isSemEdit) {
+                            const count = slotSemSessions.length;
+                            const gridClass =
+                              count <= 2
+                                ? 'grid-cols-1'
+                                : count <= 4
+                                  ? 'grid-cols-2'
+                                  : 'grid-cols-3';
+                            return (
+                              <td
+                                key={slot.start_time}
+                                className="p-0.5 align-top border-e last:border-e-0 border-[#E6DDD2] h-px"
+                              >
+                                {count === 0 ? (
+                                  <div className="h-full w-full min-h-[44px] bg-[#FAF7F2]/35 rounded" />
+                                ) : (
+                                  <div className={`grid ${gridClass} gap-0.5 h-full w-full auto-rows-fr`}>
+                                    {slotSemSessions.map((s, idx) => {
+                                      const matchedDepts = semesterDeptColumns.filter(
+                                        ({ cohort }) =>
+                                          cohort && (cohortsBySession.get(s.id) ?? []).includes(cohort.id),
+                                      );
+                                      const deptLabel = matchedDepts.map((m) => m.dept.code).join(' · ');
+                                      const spanClass =
+                                        count === 3 && idx === 2
+                                          ? 'col-span-2'
+                                          : count === 5 && idx === 4
+                                            ? 'col-span-2'
+                                            : 'col-span-1';
+                                      return renderSessionCard(s, deptLabel, spanClass, `view-${idx}`);
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          }
+
+                          const cells: React.ReactNode[] = [];
+                          const allSixSharedSess = (() => {
+                            if (semesterDeptColumns.length === 0) return null;
+                            const firstCohort = semesterDeptColumns[0].cohort;
+                            if (!firstCohort) return null;
+                            const firstList = slotSemSessions.filter((s) =>
+                              (cohortsBySession.get(s.id) ?? []).includes(firstCohort.id),
+                            );
+                            if (firstList.length !== 1) return null;
+                            const targetId = firstList[0].id;
+                            const allMatch = semesterDeptColumns.every(({ cohort }) => {
+                              if (!cohort) return false;
+                              const list = slotSemSessions.filter((s) =>
+                                (cohortsBySession.get(s.id) ?? []).includes(cohort.id),
+                              );
+                              return list.length === 1 && list[0].id === targetId;
+                            });
+                            return allMatch ? firstList[0] : null;
+                          })();
+
+                          if (allSixSharedSess) {
+                            const allLabel = semesterDeptColumns.map((x) => x.dept.code).join(' · ');
+                            cells.push(renderSessionCard(allSixSharedSess, allLabel, 'col-span-3 row-span-2', 'all6'));
+                          } else {
+                          for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+                            const rowCols = rows[rIdx];
+                            let i = 0;
+                            while (i < rowCols.length) {
+                              const { dept, cohort } = rowCols[i];
+                              const colSessions = cohort
+                                ? slotSemSessions.filter((s) =>
+                                    (cohortsBySession.get(s.id) ?? []).includes(cohort.id),
+                                  )
+                                : [];
+
+                              if (colSessions.length === 1) {
+                                const s = colSessions[0];
+                                let span = 1;
+                                while (i + span < rowCols.length) {
+                                  const nextCohort = rowCols[i + span].cohort;
+                                  if (!nextCohort) break;
+                                  const nextSessions = slotSemSessions.filter((ns) =>
+                                    (cohortsBySession.get(ns.id) ?? []).includes(nextCohort.id),
+                                  );
+                                  if (nextSessions.length === 1 && nextSessions[0].id === s.id) {
+                                    span++;
+                                  } else {
+                                    break;
+                                  }
+                                }
+                                const spanClass =
+                                  span === 3 ? 'col-span-3' : span === 2 ? 'col-span-2' : 'col-span-1';
+                                const deptLabel = rowCols
+                                  .slice(i, i + span)
+                                  .map((x) => x.dept.code)
+                                  .join(' · ');
+                                cells.push(renderSessionCard(s, deptLabel, spanClass, `${rIdx}-${i}`));
+                                i += span;
+                              } else if (colSessions.length > 1) {
+                                cells.push(
+                                  <div key={`multi-${dept.id}`} className="col-span-1 h-full w-full flex flex-col gap-0.5">
+                                    {colSessions.map((s) =>
+                                      renderSessionCard(s, dept.code, 'flex-1', String(dept.id)),
+                                    )}
+                                  </div>,
+                                );
+                                i += 1;
+                              } else {
+                                const cohortId = cohort?.id ?? 0;
+                                const cellKey = `${day}-${slot.start_time}-${cohortId}`;
+                                const isDragOver = dragOverKey === cellKey;
+                                const dragStatus =
+                                  dragItem && cohort ? semesterDragCellStatus.get(cellKey) : undefined;
+                                const isDisabledDept = !cohort || cohort.student_count <= 0;
+                                const optCount =
+                                  !isDisabledDept ? (semesterCellOptionCounts.get(cellKey) ?? 0) : 0;
+                                const cellDragClass = dragStatus
+                                  ? dragStatus.isSource
+                                    ? 'bg-[#FAF7F2]/80'
+                                    : dragStatus.ok
+                                      ? isDragOver
+                                        ? 'bg-[#C8F2DC] ring-2 ring-[#00A450]'
+                                        : 'bg-[#E6F7EE] ring-1 ring-[#00A450]/50'
+                                      : 'bg-[#FDECEC]/45 opacity-45'
+                                  : '';
+
+                                cells.push(
+                                  <div
+                                    key={dept.id}
+                                    onDragOver={(e) => {
+                                      if (!isDraft || !dragItem || !cohort) return;
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if (dragOverKey !== cellKey) setDragOverKey(cellKey);
+                                      e.dataTransfer.dropEffect =
+                                        dragStatus?.ok && !dragStatus.isSource ? 'move' : 'none';
+                                    }}
+                                    onDragLeave={() => {
+                                      if (dragOverKey === cellKey) setDragOverKey(null);
+                                    }}
+                                    onDrop={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if (cohort && dragStatus?.ok && !dragStatus.isSource) {
+                                        void handleDropOnCell(day, slot.start_time, slot.end_time, cohort.id);
+                                      } else {
+                                        setDragOverKey(null);
+                                        setDragItem(null);
+                                      }
+                                    }}
+                                    className={`h-full w-full rounded bg-[#FAF7F2]/80 min-h-[28px] px-1 py-0.5 flex flex-col justify-between transition-colors ${isDisabledDept ? 'opacity-40' : ''} ${cellDragClass}`}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={!isDraft || isDisabledDept || optCount === 0}
+                                      onClick={() => {
+                                        if (isDraft && cohort && !isDisabledDept && optCount > 0) {
+                                          openAddSessionModal(day, slot.start_time, cohort.id);
+                                        }
+                                      }}
+                                      className={`w-full h-full flex flex-col justify-between text-start p-0.5 rounded transition-colors ${
+                                        isDraft && !isDisabledDept && optCount > 0
+                                          ? 'cursor-pointer hover:bg-[#FDF3E4]/60 group/cell'
+                                          : 'cursor-default'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between w-full">
+                                        <span className="text-[9px] font-bold text-[#A89E91]">
+                                          {dept.code}
+                                        </span>
+                                        {isDraft && !isDisabledDept && optCount > 0 && (
+                                          <span className="px-1 rounded bg-[#FDF3E4] text-[#C46339] text-[8px] font-extrabold leading-tight opacity-75 group-hover/cell:opacity-100 no-print">
+                                            +{optCount}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </button>
+                                  </div>,
+                                );
+                                i += 1;
+                              }
+                            }
+                          }
+                          }
+
+                          return (
+                            <td
+                              key={slot.start_time}
+                              className="p-0.5 align-top border-e last:border-e-0 border-[#E6DDD2] h-px"
+                            >
+                              <div className="grid grid-cols-3 gap-0.5 h-full w-full auto-rows-fr">
+                                {cells}
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
               <table className="w-full border-collapse min-w-[780px]">
               <thead>
                 <tr className="bg-[#FAF7F2] border-b border-[#E6DDD2]">
@@ -2367,10 +3455,402 @@ export const AdminTimetablePage: React.FC = () => {
                 ))}
               </tbody>
             </table>
+              )}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-4 px-3 py-2 bg-[#FAF7F2] border-t border-[#E6DDD2] text-[11px] font-bold text-[#5F5A54]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-[#FDF3E4] border border-[#D08030]/50" />
+              <span>{t('sessionTypeLecture')}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-[#E3F2FD] border border-[#1565C0]/50" />
+              <span>{t('sessionTypeLab')}</span>
+              <span className="px-1 rounded bg-white border border-[#1565C0]/30 text-[#0D47A1] text-[9px] font-extrabold">
+                {isRTL ? 'م' : 'L'}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-[#E8F5E9] border border-[#2E7D32]/50" />
+              <span>{t('sessionTypePractice')}</span>
+              <span className="px-1 rounded bg-white border border-[#2E7D32]/30 text-[#1B5E20] text-[9px] font-extrabold">
+                {isRTL ? 'ت' : 'P'}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span dir="ltr" className="px-1 rounded bg-white border border-[#D5C9B9] text-[#1A1A1A] text-[9px] font-extrabold">
+                2x60m
+              </span>
+              <span>{isRTL ? 'مقسّم لمجموعتين × 60د' : 'Split 2 groups × 60m'}</span>
+            </span>
+            {viewMode === 'semester' && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded bg-[#FAF7F2] border border-[#D5C9B9]" />
+                <span>{isRTL ? 'فارغ / غير مستهدف' : 'Empty / Untargeted'}</span>
+              </span>
+            )}
           </div>
           </div>
         </div>
+          );
+        })()
       )}
+
+      {/* Dedicated Print / PDF Export: All Active Semesters in View Mode with Page Header & Description */}
+      {!loading && (() => {
+        const activePrintSemesters = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((sem) =>
+          cohorts.some((c) => c.semester === sem && c.student_count > 0),
+        );
+        const semsToPrint = activePrintSemesters.length > 0 ? activePrintSemesters : [1];
+        return (
+          <div className="hidden print:block">
+            {semsToPrint.map((sem, sIdx) => {
+              const semDeptCols = departments.map((dept) => ({
+                dept,
+                cohort: cohorts.find((c) => c.semester === sem && c.department_id === dept.id) ?? null,
+              }));
+              const activeSemDepts = semDeptCols.filter((x) => x.cohort && x.cohort.student_count > 0);
+              const semTotalStudents = activeSemDepts.reduce(
+                (sum, x) => sum + (x.cohort?.student_count ?? 0),
+                0,
+              );
+              const semSessions = sessions.filter((s) =>
+                (cohortsBySession.get(s.id) ?? []).some(
+                  (cid) => cohortById.get(cid)?.semester === sem,
+                ),
+              );
+
+              return (
+                <React.Fragment key={`print-sem-group-${sem}`}>
+                <section
+                  className="break-after-page py-1"
+                >
+                  {/* Dark & Gold Branded Page Header & Description */}
+                  <div className="flex items-center justify-between gap-4 bg-[#1B1B1B] text-white rounded-xl px-4 py-2.5 border-b-[3px] border-[#D08030] mb-2">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <NelearnLogo size="sm" variant="dark" />
+                      <span className="h-8 w-px bg-white/15 shrink-0" />
+                      <div className="min-w-0">
+                        <h2 className="text-base font-extrabold text-white leading-tight truncate">
+                          {isRTL ? 'الجدول الدراسي الأسبوعي — ' : 'Weekly Academic Timetable — '}
+                          <span className="text-[#E59F52]">
+                            {t('semesterLabel')} {sem}
+                          </span>
+                          {selectedVersion ? (
+                            <span className="text-[11px] font-bold text-white/70 ms-2">
+                              (v{selectedVersion.version_number}
+                              {selectedVersion.label ? ` · ${selectedVersion.label}` : ''})
+                            </span>
+                          ) : null}
+                        </h2>
+                        <p className="text-[10px] text-white/75 mt-0.5 truncate">
+                          {isRTL
+                            ? `الأقسام النشطة: ${activeSemDepts.map((x) => x.dept.code).join(' · ')} — إجمالي الطلاب: ${semTotalStudents} — الجلسات: ${semSessions.length}`
+                            : `Active Departments: ${activeSemDepts.map((x) => x.dept.code).join(' · ')} — Students: ${semTotalStudents} — Sessions: ${semSessions.length}`}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-end text-[10px] text-[#E59F52] font-bold shrink-0">
+                      <div>
+                        {selectedVersion?.status === 'published'
+                          ? isRTL ? 'نسخة منشورة رسمياً' : 'Official Published'
+                          : isRTL ? 'مسودة جدول' : 'Draft Schedule'}
+                      </div>
+                      <div className="text-white/70 font-normal" dir="ltr">
+                        {new Date().toLocaleDateString()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Semester View-Mode Table */}
+                  <table className="w-full border-collapse table-fixed border border-[#E6DDD2]">
+                    <thead>
+                      <tr className="bg-[#FAF7F2] border-b border-[#E6DDD2]">
+                        <th className="w-14 px-1.5 py-1.5 text-[11px] font-extrabold text-[#5F5A54] text-center border-e border-[#E6DDD2]">
+                          {isRTL ? 'اليوم' : 'Day'}
+                        </th>
+                        {dailySlots.map((slot) => (
+                          <th
+                            key={slot.start_time}
+                            dir="ltr"
+                            className="px-1.5 py-1.5 text-[11px] font-extrabold text-[#1A1A1A] text-center border-e last:border-e-0 border-[#E6DDD2]"
+                          >
+                            {slot.start_time}–{slot.end_time}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6DDD2]">
+                      {workingDays.map((day) => (
+                        <tr key={`p-${sem}-${day}`}>
+                          <td className="px-1.5 py-1.5 text-[11px] font-extrabold text-[#1A1A1A] bg-[#FAF7F2] border-e border-[#E6DDD2] align-middle text-center whitespace-nowrap">
+                            {getDayLabel(day, isRTL, true)}
+                          </td>
+                          {dailySlots.map((slot) => {
+                            const slotSemSessions = semSessions.filter(
+                              (s) =>
+                                s.day_of_week === day &&
+                                trimTime(s.start_time) === slot.start_time,
+                            );
+                            const count = slotSemSessions.length;
+                            const gridClass =
+                              count <= 2 ? 'grid-cols-1' : count <= 4 ? 'grid-cols-2' : 'grid-cols-3';
+                            return (
+                              <td
+                                key={slot.start_time}
+                                className="p-0.5 align-top border-e last:border-e-0 border-[#E6DDD2] h-px"
+                              >
+                                {count === 0 ? (
+                                  <div className="h-full w-full min-h-[38px] bg-[#FAF7F2]/35 rounded" />
+                                ) : (
+                                  <div className={`grid ${gridClass} gap-0.5 h-full w-full auto-rows-fr`}>
+                                    {slotSemSessions.map((s, idx) => {
+                                      const matchedDepts = semDeptCols.filter(
+                                        ({ cohort }) =>
+                                          cohort && (cohortsBySession.get(s.id) ?? []).includes(cohort.id),
+                                      );
+                                      const deptLabel = matchedDepts.map((m) => m.dept.code).join(' · ');
+                                      const c = courseById.get(s.course_id);
+                                      const r = roomById.get(s.room_id);
+                                      const cardColors =
+                                        s.session_type === 'lab'
+                                          ? 'bg-[#E3F2FD] border-[#1565C0]/35 text-[#0D47A1]'
+                                          : s.session_type === 'practice'
+                                            ? 'bg-[#E8F5E9] border-[#2E7D32]/35 text-[#1B5E20]'
+                                            : 'bg-[#FDF3E4] border-[#D08030]/40 text-[#7A4400]';
+                                      const typeTag =
+                                        s.session_type === 'lab'
+                                          ? isRTL ? 'م' : 'L'
+                                          : s.session_type === 'practice'
+                                            ? isRTL ? 'ت' : 'P'
+                                            : '';
+                                      const spanClass =
+                                        count === 3 && idx === 2
+                                          ? 'col-span-2'
+                                          : count === 5 && idx === 4
+                                            ? 'col-span-2'
+                                            : 'col-span-1';
+                                      return (
+                                        <div
+                                          key={`ps-${s.id}-${idx}`}
+                                          className={`${spanClass} h-full w-full flex flex-col justify-between rounded border px-1 py-0.5 text-[10px] leading-tight ${cardColors}`}
+                                        >
+                                          <div className="flex items-center justify-between gap-0.5 text-[9px] font-extrabold opacity-80">
+                                            <span className="truncate">{deptLabel}</span>
+                                            {(typeTag || s.section_label) && (
+                                              <span className="px-1 rounded bg-white/75 text-[8px] shrink-0">
+                                                {typeTag}
+                                                {s.section_label ? `·${s.section_label}` : ''}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="font-bold text-[#1A1A1A] truncate mt-0.5">
+                                            {c ? (isRTL ? c.name_ar || c.name : c.name) : ''}
+                                          </div>
+                                          <div className="text-[9px] opacity-75 truncate">
+                                            {r ? (isRTL ? r.name_ar || r.name : r.name) : ''}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  {/* Footer Color Legend */}
+                  <div className="flex flex-wrap items-center justify-center gap-4 pt-2 text-[10px] font-bold text-[#5F5A54]">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded bg-[#FDF3E4] border border-[#D08030]/50" />
+                      <span>{t('sessionTypeLecture')}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded bg-[#E3F2FD] border border-[#1565C0]/50" />
+                      <span>{t('sessionTypeLab')} ({isRTL ? 'م' : 'L'})</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded bg-[#E8F5E9] border border-[#2E7D32]/50" />
+                      <span>{t('sessionTypePractice')} ({isRTL ? 'ت' : 'P'})</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span dir="ltr" className="px-1 rounded bg-white border border-[#D5C9B9] text-[#1A1A1A] text-[9px] font-extrabold">
+                        2x60m
+                      </span>
+                      <span>{isRTL ? 'مقسّم لمجموعتين × 60د' : 'Split 2 groups × 60m'}</span>
+                    </span>
+                  </div>
+                </section>
+
+                {/* Per-Department Pages for this Semester */}
+                {activeSemDepts.map(({ dept, cohort }, dIdx) => {
+                  if (!cohort) return null;
+                  const deptSessions = semSessions.filter((s) =>
+                    (cohortsBySession.get(s.id) ?? []).includes(cohort.id),
+                  );
+                  const isVeryLastPage =
+                    sIdx === semsToPrint.length - 1 && dIdx === activeSemDepts.length - 1;
+                  return (
+                    <section
+                      key={`print-dept-${sem}-${dept.id}`}
+                      className={isVeryLastPage ? 'py-1' : 'break-after-page py-1'}
+                    >
+                      <div className="flex items-center justify-between gap-4 bg-[#1B1B1B] text-white rounded-xl px-4 py-2.5 border-b-[3px] border-[#D08030] mb-2">
+                        <div className="flex items-center gap-4 min-w-0">
+                          <NelearnLogo size="sm" variant="dark" />
+                          <span className="h-8 w-px bg-white/15 shrink-0" />
+                          <div className="min-w-0">
+                            <h2 className="text-base font-extrabold text-white leading-tight truncate">
+                              {isRTL ? dept.name_ar || dept.name_en : dept.name_en} ({dept.code}) —{' '}
+                              <span className="text-[#E59F52]">
+                                {t('semesterLabel')} {sem}
+                              </span>
+                              {selectedVersion ? (
+                                <span className="text-[11px] font-bold text-white/70 ms-2">
+                                  (v{selectedVersion.version_number})
+                                </span>
+                              ) : null}
+                            </h2>
+                            <p className="text-[10px] text-white/75 mt-0.5 truncate">
+                              {isRTL
+                                ? `جدول القسم الدراسي — عدد الطلاب: ${cohort.student_count} — الجلسات الأسبوعية: ${deptSessions.length}`
+                                : `Department Timetable — Students: ${cohort.student_count} — Weekly Sessions: ${deptSessions.length}`}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-end text-[10px] text-[#E59F52] font-bold shrink-0">
+                          <div>
+                            {selectedVersion?.status === 'published'
+                              ? isRTL ? 'نسخة منشورة رسمياً' : 'Official Published'
+                              : isRTL ? 'مسودة جدول' : 'Draft Schedule'}
+                          </div>
+                          <div className="text-white/70 font-normal" dir="ltr">
+                            {new Date().toLocaleDateString()}
+                          </div>
+                        </div>
+                      </div>
+
+                      <table className="w-full border-collapse table-fixed border border-[#E6DDD2]">
+                        <thead>
+                          <tr className="bg-[#FAF7F2] border-b border-[#E6DDD2]">
+                            <th className="w-20 px-2 py-2 text-xs font-extrabold text-[#5F5A54] text-center border-e border-[#E6DDD2]">
+                              {isRTL ? 'اليوم' : 'Day'}
+                            </th>
+                            {dailySlots.map((slot) => (
+                              <th
+                                key={slot.start_time}
+                                dir="ltr"
+                                className="px-2 py-2 text-xs font-extrabold text-[#1A1A1A] text-center border-e last:border-e-0 border-[#E6DDD2]"
+                              >
+                                {slot.start_time}–{slot.end_time}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E6DDD2]">
+                          {workingDays.map((day) => (
+                            <tr key={`pd-${sem}-${dept.id}-${day}`}>
+                              <td className="px-2 py-2 text-xs font-extrabold text-[#1A1A1A] bg-[#FAF7F2] border-e border-[#E6DDD2] align-middle text-center whitespace-nowrap">
+                                {getDayLabel(day, isRTL)}
+                              </td>
+                              {dailySlots.map((slot) => {
+                                const cellSess = deptSessions.filter(
+                                  (s) =>
+                                    s.day_of_week === day &&
+                                    trimTime(s.start_time) === slot.start_time,
+                                );
+                                return (
+                                  <td
+                                    key={slot.start_time}
+                                    className="p-1 align-top border-e last:border-e-0 border-[#E6DDD2] min-h-[54px]"
+                                  >
+                                    {cellSess.length === 0 ? (
+                                      <div className="h-10 w-full bg-[#FAF7F2]/35 rounded" />
+                                    ) : (
+                                      <div className="space-y-1">
+                                        {cellSess.map((s) => {
+                                          const c = courseById.get(s.course_id);
+                                          const r = roomById.get(s.room_id);
+                                          const d = doctorById.get(s.doctor_id);
+                                          const cohIds = cohortsBySession.get(s.id) ?? [];
+                                          const sharedCodes = cohIds
+                                            .map((cid) => {
+                                              const co = cohortById.get(cid);
+                                              return co ? deptById.get(co.department_id)?.code : null;
+                                            })
+                                            .filter(Boolean);
+                                          const cardColors =
+                                            s.session_type === 'lab'
+                                              ? 'bg-[#E3F2FD] border-[#1565C0]/35 text-[#0D47A1]'
+                                              : s.session_type === 'practice'
+                                                ? 'bg-[#E8F5E9] border-[#2E7D32]/35 text-[#1B5E20]'
+                                                : 'bg-[#FDF3E4] border-[#D08030]/40 text-[#7A4400]';
+                                          return (
+                                            <div
+                                              key={`pds-${s.id}`}
+                                              className={`rounded-lg border p-1.5 text-[10px] leading-snug ${cardColors}`}
+                                            >
+                                              <div className="flex items-center justify-between gap-1 font-extrabold">
+                                                <span className="text-[#1A1A1A] truncate">
+                                                  {c ? (isRTL ? c.name_ar || c.name : c.name) : ''}
+                                                </span>
+                                                <span className="px-1 py-0.5 rounded bg-white/80 text-[8px] shrink-0">
+                                                  {s.session_type === 'lab'
+                                                    ? t('sessionTypeLab')
+                                                    : s.session_type === 'practice'
+                                                      ? t('sessionTypePractice')
+                                                      : t('sessionTypeLecture')}
+                                                  {s.section_label ? ` · ${s.section_label}` : ''}
+                                                </span>
+                                              </div>
+                                              <div className="text-[9px] opacity-85 mt-0.5 truncate">
+                                                {r ? (isRTL ? r.name_ar || r.name : r.name) : ''}
+                                                {d ? ` · ${d.title ? `${d.title} ` : ''}${d.full_name}` : ''}
+                                              </div>
+                                              {sharedCodes.length > 1 && (
+                                                <div className="text-[8px] font-extrabold text-[#C46339] mt-0.5 truncate">
+                                                  {isRTL ? `مشتركة: ${sharedCodes.join(' · ')}` : `Shared: ${sharedCodes.join(' · ')}`}
+                                                </div>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+
+                      <div className="flex flex-wrap items-center justify-center gap-4 pt-2 text-[10px] font-bold text-[#5F5A54]">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2.5 h-2.5 rounded bg-[#FDF3E4] border border-[#D08030]/50" />
+                          <span>{t('sessionTypeLecture')}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2.5 h-2.5 rounded bg-[#E3F2FD] border border-[#1565C0]/50" />
+                          <span>{t('sessionTypeLab')}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2.5 h-2.5 rounded bg-[#E8F5E9] border border-[#2E7D32]/50" />
+                          <span>{t('sessionTypePractice')}</span>
+                        </span>
+                      </div>
+                    </section>
+                  );
+                })}
+                </React.Fragment>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* Shared Lecture Multi-Cohort Confirmation Modal */}
       {sharedDrop && (() => {
@@ -2564,7 +4044,7 @@ export const AdminTimetablePage: React.FC = () => {
                     <span dir="ltr">
                       {activeSlot ? `${activeSlot.start_time} – ${activeSlot.end_time}` : addSlotStart}
                     </span>
-                    {viewMode === 'cohort' && activeCohort && activeDept && (
+                    {(viewMode === 'cohort' || viewMode === 'semester') && activeCohort && activeDept && (
                       <>
                         {' · '}
                         {isRTL ? activeDept.name_ar || activeDept.name_en : activeDept.name_en}{' '}
@@ -2585,8 +4065,8 @@ export const AdminTimetablePage: React.FC = () => {
                   </div>
                 )}
 
-                {/* Cohort picker only when NOT already in Cohort view */}
-                {viewMode !== 'cohort' && (
+                {/* Cohort picker only when NOT already in Cohort or Semester view */}
+                {viewMode !== 'cohort' && viewMode !== 'semester' && (
                   <div>
                     <label className="block text-xs font-bold text-[#5F5A54] mb-1">
                       {isRTL ? 'الفرقة الدراسية' : 'Cohort'}
@@ -2609,7 +4089,7 @@ export const AdminTimetablePage: React.FC = () => {
                       }}
                       className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm bg-white"
                     >
-                      {cohorts.map((c) => {
+                      {cohorts.filter((c) => c.student_count > 0).map((c) => {
                         const d = deptById.get(c.department_id);
                         const dn = d ? (isRTL ? d.name_ar || d.name_en : d.name_en) : String(c.department_id);
                         return (
@@ -2736,6 +4216,48 @@ export const AdminTimetablePage: React.FC = () => {
                           {selectedTypeEntry.doctor.title ? `${selectedTypeEntry.doctor.title} ` : ''}
                           {selectedTypeEntry.doctor.full_name}
                         </span>
+                      </div>
+                    )}
+
+                    {/* Multi-cohort shared fill option (Lecture / Practice targeted by other depts in same semester) */}
+                    {otherEligibleSemCohorts.length > 0 && (
+                      <div className="p-3 rounded-xl bg-[#FDF3E4]/60 border border-[#D08030]/35 space-y-1.5">
+                        <div className="text-xs font-extrabold text-[#7A4400]">
+                          {isRTL
+                            ? 'تعبئة الأقسام الأخرى المستهدفة في نفس الجلسة:'
+                            : 'Also fill targeted departments in this session:'}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {otherEligibleSemCohorts.map((c) => {
+                            const d = deptById.get(c.department_id);
+                            const checked = activeExtraCohortIds.includes(c.id);
+                            return (
+                              <label
+                                key={c.id}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer select-none ${
+                                  checked
+                                    ? 'bg-[#C46339] text-white border-[#C46339]'
+                                    : 'bg-white text-[#5F5A54] border-[#E6DDD2]'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="sr-only"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setAddExtraCohortIds((prev) =>
+                                      prev.includes(c.id)
+                                        ? prev.filter((id) => id !== c.id)
+                                        : [...prev, c.id],
+                                    )
+                                  }
+                                />
+                                <span>{d?.code ?? c.id}</span>
+                                <span className="opacity-80 text-[10px]">({c.student_count})</span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 

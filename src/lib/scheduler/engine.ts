@@ -302,9 +302,9 @@ class ScheduleState {
         cost += 1_500;
       }
     } else {
-      // Teachers/TAs: NOT subject to 2-day cap, just pack compactly
+      // Teachers/TAs: NOT subject to 2-day cap, just pack compactly (fewer days > earlier slot)
       if (!alreadyOnDay && curDocDays > 0) {
-        cost += 400;
+        cost += 800;
       }
     }
 
@@ -357,8 +357,12 @@ class ScheduleState {
       if (dayCnt >= 3) cost += 2_000;
       else if (dayCnt === 2) cost += 250;
 
+      const curActiveDays = ccMap ? ccMap.size : 0;
+      if (dayCnt === 0 && curActiveDays > 0) {
+        // Prefer fewer active days per week for the cohort over earlier time slots
+        cost += 800;
+      }
       if (ch?.target_active_days) {
-        const curActiveDays = ccMap ? ccMap.size : 0;
         const nextActiveDays = dayCnt > 0 ? curActiveDays : curActiveDays + 1;
         if (nextActiveDays > ch.target_active_days) {
           cost += 450 * (nextActiveDays - ch.target_active_days);
@@ -378,6 +382,9 @@ class ScheduleState {
     // 5. Best-fit room capacity (don't waste a 320-seat hall on a 40-student class)
     const wastedSeats = room.capacity - demand.per_group_students;
     cost += Math.min(400, wastedSeats * 1.5);
+
+    // 6. Prefer earlier time slots (and slightly earlier days)
+    cost += slot.slot_index * 180 + day * 15;
 
     return cost;
   }

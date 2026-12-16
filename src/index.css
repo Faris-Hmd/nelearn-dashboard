@@ -63,11 +63,17 @@ select:not([multiple]):not([size]):disabled {
 }
 
 @media print {
+  @page {
+    size: landscape;
+    margin: 8mm;
+  }
   .no-print {
     display: none !important;
   }
   body {
     background: #FFFFFF !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .print-only {
     display: block !important;
