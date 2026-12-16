@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Award,
   BookOpen,
   CalendarClock,
+  CheckCircle2,
   ClipboardList,
   GraduationCap,
   Layers,
@@ -13,41 +15,75 @@ import { LoadingBar } from '../components/LoadingIndicator';
 import { StatCard } from '../components/StatCard';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
-import { fetchBatchDepartmentCounts, fetchDepartmentBatchCounts } from '../lib/stats';
+import { getCached, invalidateCache, setCached } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
-import type { BatchRow, CourseRow, CourseTargetRow, DepartmentRow, HomeworkRow } from '../lib/types';
+import type { CohortRow, CourseRow, CourseTargetRow, DepartmentRow, HomeworkRow } from '../lib/types';
+
+interface OverviewCachePayload {
+  courses: CourseRow[];
+  homeworks: HomeworkRow[];
+  doctorIds: number[];
+  cohorts: CohortRow[];
+  departments: DepartmentRow[];
+  courseDoctors: Array<{ course_id: number; doctor_id: number }>;
+  courseTargets: CourseTargetRow[];
+  totalStudents: number;
+  totalGraduates: number;
+}
 
 const OVERVIEW_TABLES = [
   { table: 'courses' },
   { table: 'course_doctors' },
   { table: 'course_targets' },
   { table: 'doctors' },
-  { table: 'batches' },
+  { table: 'cohorts' },
   { table: 'students' },
   { table: 'homeworks' },
 ];
+
+const SEMESTERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 export const OverviewPage: React.FC = () => {
   const { roleInfo, isRTL, t } = useAuth();
   const isAdmin = roleInfo?.role === 'admin';
 
-  const [courses, setCourses] = useState<CourseRow[]>([]);
-  const [homeworks, setHomeworks] = useState<HomeworkRow[]>([]);
+  const cacheKey = isAdmin ? 'overview:admin' : 'overview:doctor';
+  const initialCache = useMemo(() => getCached<OverviewCachePayload>(cacheKey), [cacheKey]);
+
+  const [courses, setCourses] = useState<CourseRow[]>(() => initialCache?.data.courses ?? []);
+  const [homeworks, setHomeworks] = useState<HomeworkRow[]>(() => initialCache?.data.homeworks ?? []);
 
   // Admin stats state
-  const [doctorIds, setDoctorIds] = useState<number[]>([]);
-  const [batches, setBatches] = useState<BatchRow[]>([]);
-  const [departments, setDepartments] = useState<DepartmentRow[]>([]);
-  const [selectedDeptId, setSelectedDeptId] = useState<number>(0);
-  const [selectedBatchId, setSelectedBatchId] = useState<number>(0);
-  const [batchStudentCounts, setBatchStudentCounts] = useState<Map<number, number>>(new Map());
-  const [deptBatchCounts, setDeptBatchCounts] = useState<Map<number, number>>(new Map());
-  const [batchDeptCounts, setBatchDeptCounts] = useState<Map<number, number>>(new Map());
-  const [courseDoctors, setCourseDoctors] = useState<Array<{ course_id: number; doctor_id: number }>>([]);
-  const [courseTargets, setCourseTargets] = useState<CourseTargetRow[]>([]);
-  const [totalStudents, setTotalStudents] = useState<number>(0);
+  const [doctorIds, setDoctorIds] = useState<number[]>(() => initialCache?.data.doctorIds ?? []);
+  const [cohorts, setCohorts] = useState<CohortRow[]>(() => initialCache?.data.cohorts ?? []);
+  const [departments, setDepartments] = useState<DepartmentRow[]>(() => initialCache?.data.departments ?? []);
+  const [selectedDeptId, setSelectedDeptId] = useState<number>(() => initialCache?.data.departments[0]?.id ?? 0);
+  const [selectedSemester, setSelectedSemester] = useState<number>(1);
+  const [courseDoctors, setCourseDoctors] = useState<Array<{ course_id: number; doctor_id: number }>>(
+    () => initialCache?.data.courseDoctors ?? [],
+  );
+  const [courseTargets, setCourseTargets] = useState<CourseTargetRow[]>(() => initialCache?.data.courseTargets ?? []);
+  const [totalStudents, setTotalStudents] = useState<number>(() => initialCache?.data.totalStudents ?? 0);
+  const [totalGraduates, setTotalGraduates] = useState<number>(() => initialCache?.data.totalGraduates ?? 0);
 
   const loadOverview = useCallback(async () => {
+    const cached = getCached<OverviewCachePayload>(cacheKey);
+    if (cached?.fresh) {
+      setCourses(cached.data.courses);
+      setHomeworks(cached.data.homeworks);
+      setDoctorIds(cached.data.doctorIds);
+      setCohorts(cached.data.cohorts);
+      setDepartments(cached.data.departments);
+      setSelectedDeptId((prev) =>
+        prev && cached.data.departments.some((d) => d.id === prev) ? prev : cached.data.departments[0]?.id ?? 0,
+      );
+      setCourseDoctors(cached.data.courseDoctors);
+      setCourseTargets(cached.data.courseTargets);
+      setTotalStudents(cached.data.totalStudents);
+      setTotalGraduates(cached.data.totalGraduates);
+      return;
+    }
+
     const baseQueries = [
       supabase.from('courses').select('id, code, name, name_ar, description, credit_hours').order('code'),
       supabase
@@ -58,51 +94,93 @@ export const OverviewPage: React.FC = () => {
 
     if (!isAdmin) {
       const [cRes, hRes] = await Promise.all(baseQueries);
-      if (cRes.data) setCourses(cRes.data as CourseRow[]);
-      if (hRes.data) setHomeworks(hRes.data as HomeworkRow[]);
+      const nextCourses = (cRes.data ?? []) as CourseRow[];
+      const nextHws = (hRes.data ?? []) as HomeworkRow[];
+      if (cRes.data) setCourses(nextCourses);
+      if (hRes.data) setHomeworks(nextHws);
+      setCached<OverviewCachePayload>(cacheKey, {
+        courses: nextCourses,
+        homeworks: nextHws,
+        doctorIds: [],
+        cohorts: [],
+        departments: [],
+        courseDoctors: [],
+        courseTargets: [],
+        totalStudents: 0,
+        totalGraduates: 0,
+      });
       return;
     }
 
-    const [cRes, hRes, dRes, bRes, deptRes, cdRes, ctRes, cntRes, stdCountRes] = await Promise.all([
+    const [cRes, hRes, dRes, cohRes, deptRes, cdRes, ctRes, stdCountRes, gradCountRes] = await Promise.all([
       ...baseQueries,
       supabase.from('doctors').select('id'),
-      supabase.from('batches').select('*').order('entry_year', { ascending: false }),
+      supabase.from('cohorts').select('id, department_id, semester, student_count, target_active_days').order('semester').order('department_id'),
       supabase.from('departments').select('*').order('id'),
       supabase.from('course_doctors').select('course_id, doctor_id'),
-      supabase.from('course_targets').select('course_id, department_id, semester'),
-      supabase.rpc('get_batch_student_counts'),
-      supabase.from('students').select('*', { count: 'exact', head: true }),
+      supabase.from('course_targets').select('course_id, cohorts(department_id, semester)'),
+      supabase.from('students').select('*', { count: 'exact', head: true }).neq('status', 'graduated'),
+      supabase.from('students').select('*', { count: 'exact', head: true }).eq('status', 'graduated'),
     ]);
 
-    if (cRes.data) setCourses(cRes.data as CourseRow[]);
-    if (hRes.data) setHomeworks(hRes.data as HomeworkRow[]);
-    if (dRes.data) setDoctorIds((dRes.data as Array<{ id: number }>).map((d) => d.id));
-    if (bRes.data) {
-      const list = bRes.data as BatchRow[];
-      setBatches(list);
-      setSelectedBatchId((prev) => (prev && list.some((b) => b.id === prev) ? prev : list[0]?.id ?? 0));
-    }
+    const nextCourses = (cRes.data ?? []) as CourseRow[];
+    const nextHws = (hRes.data ?? []) as HomeworkRow[];
+    const nextDoctorIds = dRes.data ? (dRes.data as Array<{ id: number }>).map((d) => d.id) : doctorIds;
+    const nextCohorts = cohRes.data ? (cohRes.data as CohortRow[]) : cohorts;
+    const nextDepts = deptRes.data ? (deptRes.data as DepartmentRow[]) : departments;
+    const nextCourseDoctors = cdRes.data
+      ? (cdRes.data as Array<{ course_id: number; doctor_id: number }>)
+      : courseDoctors;
+    const nextCourseTargets = ctRes.data
+      ? (
+          ctRes.data as unknown as Array<{
+            course_id: number;
+            cohorts: { department_id: number; semester: number } | null;
+          }>
+        )
+          .filter((r) => r.cohorts !== null)
+          .map((r) => ({
+            course_id: r.course_id,
+            department_id: r.cohorts!.department_id,
+            semester: r.cohorts!.semester,
+          }))
+      : courseTargets;
+    const nextTotalStudents = typeof stdCountRes.count === 'number' ? stdCountRes.count : totalStudents;
+    const nextTotalGraduates = typeof gradCountRes.count === 'number' ? gradCountRes.count : totalGraduates;
+
+    if (cRes.data) setCourses(nextCourses);
+    if (hRes.data) setHomeworks(nextHws);
+    if (dRes.data) setDoctorIds(nextDoctorIds);
+    if (cohRes.data) setCohorts(nextCohorts);
     if (deptRes.data) {
-      const depts = deptRes.data as DepartmentRow[];
-      setDepartments(depts);
-      setSelectedDeptId((prev) => (prev && depts.some((d) => d.id === prev) ? prev : depts[0]?.id ?? 0));
+      setDepartments(nextDepts);
+      setSelectedDeptId((prev) => (prev && nextDepts.some((d) => d.id === prev) ? prev : nextDepts[0]?.id ?? 0));
     }
-    if (cdRes.data) setCourseDoctors(cdRes.data as Array<{ course_id: number; doctor_id: number }>);
-    if (ctRes.data) setCourseTargets(ctRes.data as CourseTargetRow[]);
-    if (cntRes.data) {
-      const map = new Map<number, number>();
-      for (const row of cntRes.data as Array<{ batch_id: number; student_count: number }>) {
-        map.set(row.batch_id, Number(row.student_count) || 0);
-      }
-      setBatchStudentCounts(map);
-    }
-    if (typeof stdCountRes.count === 'number') setTotalStudents(stdCountRes.count);
-  }, [isAdmin]);
+    if (cdRes.data) setCourseDoctors(nextCourseDoctors);
+    if (ctRes.data) setCourseTargets(nextCourseTargets);
+    if (typeof stdCountRes.count === 'number') setTotalStudents(nextTotalStudents);
+    if (typeof gradCountRes.count === 'number') setTotalGraduates(nextTotalGraduates);
+
+    setCached<OverviewCachePayload>(cacheKey, {
+      courses: nextCourses,
+      homeworks: nextHws,
+      doctorIds: nextDoctorIds,
+      cohorts: nextCohorts,
+      departments: nextDepts,
+      courseDoctors: nextCourseDoctors,
+      courseTargets: nextCourseTargets,
+      totalStudents: nextTotalStudents,
+      totalGraduates: nextTotalGraduates,
+    });
+  }, [cacheKey, isAdmin, doctorIds, cohorts, departments, courseDoctors, courseTargets, totalStudents, totalGraduates]);
 
   const { loading, refreshing } = useRealtimeSync({
     channelKey: 'overview-live',
     tables: OVERVIEW_TABLES,
     onLoad: loadOverview,
+    onRealtimeChange: () => invalidateCache('overview:'),
+    initialSilent: Boolean(initialCache),
+    periodicRefreshMs: 30_000,
   });
 
   const activeHws = homeworks.filter((h) => h.status === 'published');
@@ -122,56 +200,38 @@ export const OverviewPage: React.FC = () => {
     const totalSemSlots = departments.length * 10;
     const emptySemesters = Math.max(0, totalSemSlots - filledSemKeys.size);
 
-    const emptyBatches = batches.filter((b) => (batchStudentCounts.get(b.id) ?? 0) === 0).length;
+    const occupiedCohorts = cohorts.filter((c) => c.student_count > 0).length;
+    const occupiedWithoutCourses = cohorts.filter(
+      (c) => c.student_count > 0 && !filledSemKeys.has(`${c.department_id}-${c.semester}`),
+    ).length;
 
     return {
       unassignedDoctors,
       unassignedCourses,
       emptySemesters,
-      emptyBatches,
+      occupiedCohorts,
+      occupiedWithoutCourses,
     };
-  }, [doctorIds, courseDoctors, courseTargets, courses, departments.length, batches, batchStudentCounts]);
-
-  useEffect(() => {
-    if (!isAdmin || !selectedDeptId) return;
-    let cancelled = false;
-    fetchDepartmentBatchCounts(selectedDeptId).then((map) => {
-      if (!cancelled) setDeptBatchCounts(map);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAdmin, selectedDeptId, batches, totalStudents]);
-
-  useEffect(() => {
-    if (!isAdmin || !selectedBatchId) return;
-    let cancelled = false;
-    fetchBatchDepartmentCounts(selectedBatchId).then((map) => {
-      if (!cancelled) setBatchDeptCounts(map);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAdmin, selectedBatchId, batches, totalStudents]);
+  }, [doctorIds, courseDoctors, courseTargets, courses, departments.length, cohorts]);
 
   const deptPieItems = useMemo(
     () =>
-      batches.map((b) => ({
-        id: b.id,
-        label: b.name,
-        count: deptBatchCounts.get(b.id) ?? 0,
+      SEMESTERS.map((sem) => ({
+        id: sem,
+        label: `${t('semesterLabel')} ${sem}`,
+        count: cohorts.find((c) => c.department_id === selectedDeptId && c.semester === sem)?.student_count ?? 0,
       })),
-    [batches, deptBatchCounts],
+    [cohorts, selectedDeptId, t],
   );
 
-  const batchPieItems = useMemo(
+  const semPieItems = useMemo(
     () =>
       departments.map((d) => ({
         id: d.id,
         label: isRTL ? d.name_ar || d.name_en : d.name_en,
-        count: batchDeptCounts.get(d.id) ?? 0,
+        count: cohorts.find((c) => c.department_id === d.id && c.semester === selectedSemester)?.student_count ?? 0,
       })),
-    [departments, batchDeptCounts, isRTL],
+    [departments, cohorts, selectedSemester, isRTL],
   );
 
   return (
@@ -180,13 +240,13 @@ export const OverviewPage: React.FC = () => {
 
       <div>
         <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navOverview')}</h1>
-        <p className="text-sm text-[#5F5A54] mt-0.5">{t('portalSubtitle')}</p>
+        <p className="hidden sm:block text-sm text-[#5F5A54] mt-0.5">{t('portalSubtitle')}</p>
       </div>
 
       {isAdmin ? (
         <>
           {/* System Totals */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <StatCard
               to="/admin/doctors"
               icon={ShieldCheck}
@@ -196,11 +256,11 @@ export const OverviewPage: React.FC = () => {
               loading={loading}
             />
             <StatCard
-              to="/admin/batches"
+              to="/admin/cohorts"
               icon={Layers}
               iconClassName="bg-[#F6ECE4] text-[#C46339]"
-              label={t('totalBatchesStat')}
-              value={batches.length}
+              label={t('totalCohortsStat')}
+              value={adminStats.occupiedCohorts}
               loading={loading}
             />
             <StatCard
@@ -212,12 +272,21 @@ export const OverviewPage: React.FC = () => {
               loading={loading}
             />
             <StatCard
+              to="/admin/graduates"
+              icon={Award}
+              iconClassName="bg-[#E6F7EE] text-[#00A450]"
+              label={isRTL ? 'إجمالي الخريجين' : 'Total Graduates'}
+              value={totalGraduates}
+              loading={loading}
+            />
+            <StatCard
               to="/admin/students"
               icon={GraduationCap}
               iconClassName="bg-[#EEF2FF] text-[#2563EB]"
               label={t('totalStudentsStat')}
               value={totalStudents}
               loading={loading}
+              className="col-span-2 sm:col-span-1"
             />
           </div>
 
@@ -225,7 +294,7 @@ export const OverviewPage: React.FC = () => {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <StatCard
               to="/admin/doctors?filter=unassigned"
-              icon={AlertCircle}
+              icon={adminStats.unassignedDoctors > 0 ? AlertCircle : CheckCircle2}
               iconClassName={
                 adminStats.unassignedDoctors > 0
                   ? 'bg-[#F6ECE4] text-[#C46339]'
@@ -238,7 +307,7 @@ export const OverviewPage: React.FC = () => {
             />
             <StatCard
               to="/admin/courses?filter=unassigned"
-              icon={AlertCircle}
+              icon={adminStats.unassignedCourses > 0 ? AlertCircle : CheckCircle2}
               iconClassName={
                 adminStats.unassignedCourses > 0
                   ? 'bg-[#F6ECE4] text-[#C46339]'
@@ -250,8 +319,8 @@ export const OverviewPage: React.FC = () => {
               loading={loading}
             />
             <StatCard
-              to="/admin/semesters"
-              icon={AlertCircle}
+              to="/admin/courses"
+              icon={adminStats.emptySemesters > 0 ? AlertCircle : CheckCircle2}
               iconClassName={
                 adminStats.emptySemesters > 0
                   ? 'bg-[#F6ECE4] text-[#C46339]'
@@ -263,15 +332,15 @@ export const OverviewPage: React.FC = () => {
               loading={loading}
             />
             <StatCard
-              to="/admin/batches?filter=empty"
-              icon={AlertCircle}
+              to="/admin/courses"
+              icon={adminStats.occupiedWithoutCourses > 0 ? AlertCircle : CheckCircle2}
               iconClassName={
-                adminStats.emptyBatches > 0
+                adminStats.occupiedWithoutCourses > 0
                   ? 'bg-[#F6ECE4] text-[#C46339]'
                   : 'bg-[#E6F7EE] text-[#00A450]'
               }
-              label={t('emptyBatchesStat')}
-              value={adminStats.emptyBatches}
+              label={isRTL ? 'فِرَق نشطة بدون مقررات' : 'Active Cohorts Without Courses'}
+              value={adminStats.occupiedWithoutCourses}
               hint={t('clickToShowHint')}
               loading={loading}
             />
@@ -280,7 +349,7 @@ export const OverviewPage: React.FC = () => {
           {/* Distribution Pie Charts */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <DistributionPieCard
-              title={t('deptStudentsPieTitle')}
+              title={isRTL ? 'الطلاب حسب الفصل في القسم' : 'Students by Semester in Department'}
               subtitleUnit={t('studentsInDeptLabel')}
               centerLabel={t('totalStudentsStat')}
               emptyText={t('noStudentsInDept')}
@@ -296,16 +365,16 @@ export const OverviewPage: React.FC = () => {
             />
 
             <DistributionPieCard
-              title={t('batchDeptsPieTitle')}
-              subtitleUnit={t('studentsInBatchLabel')}
+              title={isRTL ? 'الطلاب حسب القسم في الفصل' : 'Students by Department in Semester'}
+              subtitleUnit={isRTL ? 'طالب في الفصل' : 'students in semester'}
               centerLabel={t('totalStudentsStat')}
-              emptyText={t('noStudentsInBatch')}
+              emptyText={isRTL ? 'لا يوجد طلاب في هذا الفصل' : 'No students in this semester'}
               loadingText={t('loadingData')}
               loading={loading}
-              options={batches.map((b) => ({ id: b.id, label: b.name }))}
-              selectedId={selectedBatchId}
-              onSelectChange={setSelectedBatchId}
-              items={batchPieItems}
+              options={SEMESTERS.map((s) => ({ id: s, label: `${t('semesterLabel')} ${s}` }))}
+              selectedId={selectedSemester}
+              onSelectChange={setSelectedSemester}
+              items={semPieItems}
             />
           </div>
         </>

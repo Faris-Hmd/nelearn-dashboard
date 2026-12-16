@@ -110,17 +110,20 @@ export const HomeworksPage: React.FC = () => {
 
     const { data: targets } = await supabase
       .from('course_targets')
-      .select('department_id, semester')
+      .select('cohorts(department_id, semester)')
       .eq('course_id', cId);
 
     const students: EnrolledStudentRow[] = [];
     const seen = new Set<string>();
-    for (const tg of targets ?? []) {
+    for (const tg of (targets ?? []) as unknown as Array<{
+      cohorts: { department_id: number; semester: number } | null;
+    }>) {
+      if (!tg.cohorts) continue;
       const { data: studs } = await supabase
         .from('students')
         .select('student_id, full_name, department_id, semester, status')
-        .eq('department_id', tg.department_id)
-        .eq('semester', tg.semester)
+        .eq('department_id', tg.cohorts.department_id)
+        .eq('semester', tg.cohorts.semester)
         .eq('status', 'active');
       for (const s of (studs ?? []) as EnrolledStudentRow[]) {
         if (!seen.has(s.student_id)) {

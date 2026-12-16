@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { normalizeStaffEmail, supabase } from '../lib/supabase';
 import { dict, type TKey } from '../lib/i18n';
+import { invalidateCache } from '../lib/queryCache';
 import type { AuthRoleInfo, Lang } from '../lib/types';
 
 interface AuthContextValue {
@@ -130,6 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   async function signOut() {
+    invalidateCache();
     await supabase.auth.signOut();
     setRoleInfo(null);
   }

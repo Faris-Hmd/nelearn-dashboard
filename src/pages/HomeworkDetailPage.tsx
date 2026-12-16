@@ -101,21 +101,24 @@ export const HomeworkDetailPage: React.FC = () => {
     }
 
     const [targetsRes, grpRes, memRes, subRes] = await Promise.all([
-      supabase.from('course_targets').select('department_id, semester').eq('course_id', hwRow.course_id),
+      supabase.from('course_targets').select('cohorts(department_id, semester)').eq('course_id', hwRow.course_id),
       supabase.from('homework_groups').select('*').eq('homework_id', hwId).order('id'),
       supabase.from('homework_group_members').select('*').eq('homework_id', hwId),
       supabase.from('homework_submissions').select('*').eq('homework_id', hwId),
     ]);
 
-    const targets = targetsRes.data ?? [];
+    const targets = (targetsRes.data ?? []) as unknown as Array<{
+      cohorts: { department_id: number; semester: number } | null;
+    }>;
     const enrolledAcc: EnrolledStudentRow[] = [];
     const seen = new Set<string>();
     for (const tg of targets) {
+      if (!tg.cohorts) continue;
       const { data: studs } = await supabase
         .from('students')
         .select('student_id, full_name, department_id, semester, status')
-        .eq('department_id', tg.department_id)
-        .eq('semester', tg.semester)
+        .eq('department_id', tg.cohorts.department_id)
+        .eq('semester', tg.cohorts.semester)
         .eq('status', 'active')
         .order('full_name');
       for (const s of (studs ?? []) as EnrolledStudentRow[]) {

@@ -34,7 +34,7 @@ import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { deleteCourseMaterialFile, formatDuration } from '../lib/courseMaterials';
 import { formatBytes } from '../lib/i18n';
 import { callEdgeFunction, getPublicPromptUrl, supabase } from '../lib/supabase';
-import type { ChapterRow, CourseRow, MaterialRow, MaterialType } from '../lib/types';
+import type { ChapterContentType, ChapterRow, CourseRow, MaterialRow, MaterialType } from '../lib/types';
 
 const MATERIALS_TABLES = [
   { table: 'courses' },
@@ -81,6 +81,8 @@ export const CourseMaterialsPage: React.FC = () => {
   const [chapterModalOpen, setChapterModalOpen] = useState(false);
   const [editingChapter, setEditingChapter] = useState<ChapterRow | null>(null);
   const [chTitle, setChTitle] = useState('');
+  const [chContentType, setChContentType] = useState<ChapterContentType>('lecture');
+  const [contentTypeFilter, setContentTypeFilter] = useState<'all' | ChapterContentType>('all');
   const [chPublishNow, setChPublishNow] = useState(true);
   const [chNotifyStudents, setChNotifyStudents] = useState(true);
   const [chBusy, setChBusy] = useState(false);
@@ -148,7 +150,7 @@ export const CourseMaterialsPage: React.FC = () => {
 
     const { data: chData } = await supabase
       .from('chapters')
-      .select('id, course_id, chapter_number, order_index, title, published_at, created_at')
+      .select('id, course_id, chapter_number, order_index, title, content_type, published_at, created_at')
       .eq('course_id', activeId)
       .order('order_index', { ascending: true })
       .order('chapter_number', { ascending: true })
@@ -221,6 +223,7 @@ export const CourseMaterialsPage: React.FC = () => {
   function openNewChapterModal() {
     setEditingChapter(null);
     setChTitle('');
+    setChContentType(contentTypeFilter === 'all' ? 'lecture' : contentTypeFilter);
     setChPublishNow(true);
     setChNotifyStudents(true);
     setChErr(null);
@@ -230,6 +233,7 @@ export const CourseMaterialsPage: React.FC = () => {
   function openEditChapterModal(ch: ChapterRow) {
     setEditingChapter(ch);
     setChTitle(ch.title);
+    setChContentType(ch.content_type ?? 'lecture');
     setChPublishNow(Boolean(ch.published_at));
     setChNotifyStudents(false);
     setChErr(null);
@@ -306,6 +310,7 @@ export const CourseMaterialsPage: React.FC = () => {
           .from('chapters')
           .update({
             title: cleanTitle,
+            content_type: chContentType,
             published_at: publishedAt,
           })
           .eq('id', editingChapter.id);
@@ -332,6 +337,7 @@ export const CourseMaterialsPage: React.FC = () => {
             chapter_number: nextNum,
             order_index: nextNum,
             title: cleanTitle,
+            content_type: chContentType,
             published_at: publishedAt,
           })
           .select('id')
@@ -443,15 +449,15 @@ export const CourseMaterialsPage: React.FC = () => {
       <LoadingBar active={loading || refreshing || busyChapterId !== null || busyMatId !== null} />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
+      <div className="flex items-start sm:items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A]">{t('navCourseMaterials')}</h1>
-          <p className="text-xs text-[#5F5A54] mt-1">{t('courseMaterialsSub')}</p>
+          <p className="hidden sm:block text-xs text-[#5F5A54] mt-1">{t('courseMaterialsSub')}</p>
         </div>
         <button
           onClick={openNewChapterModal}
           disabled={!selectedCourse}
-          className="inline-flex items-center justify-center gap-2 w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold cursor-pointer shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer shrink-0 whitespace-nowrap"
         >
           <FolderPlus className="w-4 h-4" />
           {t('addChapterBtn')}
@@ -524,8 +530,33 @@ export const CourseMaterialsPage: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3 px-1">
-            <h2 className="text-sm font-extrabold text-[#1A1A1A]">{t('chaptersTitle')}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-extrabold text-[#1A1A1A]">{t('chaptersTitle')}</h2>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    ['all', t('allContentTypes')],
+                    ['lecture', t('chapterTypeLecture')],
+                    ['lab', t('chapterTypeLab')],
+                    ['practice', t('chapterTypePractice')],
+                  ] as Array<['all' | ChapterContentType, string]>
+                ).map(([ct, label]) => (
+                  <button
+                    key={ct}
+                    type="button"
+                    onClick={() => setContentTypeFilter(ct)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
+                      contentTypeFilter === ct
+                        ? 'bg-[#C46339] text-white'
+                        : 'bg-white border border-[#E6DDD2] text-[#5F5A54] hover:text-[#1A1A1A]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <button
               type="button"
               role="switch"
@@ -548,7 +579,9 @@ export const CourseMaterialsPage: React.FC = () => {
               </span>
             </button>
           </div>
-          {chapters.map((ch, chIdx) => {
+          {chapters
+            .filter((ch) => contentTypeFilter === 'all' || (ch.content_type ?? 'lecture') === contentTypeFilter)
+            .map((ch, chIdx) => {
             const chMats = materialsByChapter.get(ch.id) ?? [];
             const chSize = chMats.reduce((s, m) => s + (m.size_bytes ?? 0), 0);
             const isOpen = Boolean(expanded[ch.id]);
@@ -868,6 +901,20 @@ export const CourseMaterialsPage: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm"
                 />
                 <p className="text-[11px] text-[#5F5A54] mt-1">{t('autoOrderHint')}</p>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#5F5A54] mb-1">
+                  {t('chapterTypeLabel')}
+                </label>
+                <select
+                  value={chContentType}
+                  onChange={(e) => setChContentType(e.target.value as ChapterContentType)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E6DDD2] text-sm bg-white"
+                >
+                  <option value="lecture">{t('chapterTypeLecture')}</option>
+                  <option value="lab">{t('chapterTypeLab')}</option>
+                  <option value="practice">{t('chapterTypePractice')}</option>
+                </select>
               </div>
               <label className="flex items-center gap-2.5 text-xs font-bold text-[#1A1A1A] cursor-pointer">
                 <input

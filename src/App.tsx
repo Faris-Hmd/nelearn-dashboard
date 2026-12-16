@@ -10,10 +10,15 @@ const HomeworksPage = lazy(() => import('./pages/HomeworksPage').then((m) => ({ 
 const HomeworkDetailPage = lazy(() => import('./pages/HomeworkDetailPage').then((m) => ({ default: m.HomeworkDetailPage })));
 const AdminDoctorsPage = lazy(() => import('./pages/AdminDoctorsPage').then((m) => ({ default: m.AdminDoctorsPage })));
 const AdminCoursesPage = lazy(() => import('./pages/AdminCoursesPage').then((m) => ({ default: m.AdminCoursesPage })));
-const AdminSemestersPage = lazy(() => import('./pages/AdminSemestersPage').then((m) => ({ default: m.AdminSemestersPage })));
-const AdminBatchesPage = lazy(() => import('./pages/AdminBatchesPage').then((m) => ({ default: m.AdminBatchesPage })));
 const AdminDepartmentsPage = lazy(() => import('./pages/AdminDepartmentsPage').then((m) => ({ default: m.AdminDepartmentsPage })));
 const AdminStudentsPage = lazy(() => import('./pages/AdminStudentsPage').then((m) => ({ default: m.AdminStudentsPage })));
+const AdminGraduatesPage = lazy(() => import('./pages/AdminGraduatesPage').then((m) => ({ default: m.AdminGraduatesPage })));
+const AdminRoomsPage = lazy(() => import('./pages/AdminRoomsPage').then((m) => ({ default: m.AdminRoomsPage })));
+const AdminCohortsPage = lazy(() => import('./pages/AdminCohortsPage').then((m) => ({ default: m.AdminCohortsPage })));
+const AdminTimetablePage = lazy(() => import('./pages/AdminTimetablePage').then((m) => ({ default: m.AdminTimetablePage })));
+const AdminTimetableSettingsPage = lazy(() =>
+  import('./pages/AdminTimetableSettingsPage').then((m) => ({ default: m.AdminTimetableSettingsPage })),
+);
 
 const PageSpinner = () => (
   <div className="py-16 flex items-center justify-center">
@@ -46,10 +51,13 @@ const AppRoutes: React.FC = () => {
           <Route path="/homeworks/:id" element={<HomeworkDetailPage />} />
           <Route path="/admin/doctors" element={<AdminDoctorsPage />} />
           <Route path="/admin/courses" element={<AdminCoursesPage />} />
-          <Route path="/admin/semesters" element={<AdminSemestersPage />} />
-          <Route path="/admin/batches" element={<AdminBatchesPage />} />
           <Route path="/admin/departments" element={<AdminDepartmentsPage />} />
           <Route path="/admin/students" element={<AdminStudentsPage />} />
+          <Route path="/admin/graduates" element={<AdminGraduatesPage />} />
+          <Route path="/admin/rooms" element={<AdminRoomsPage />} />
+          <Route path="/admin/cohorts" element={<AdminCohortsPage />} />
+          <Route path="/admin/timetable" element={<AdminTimetablePage />} />
+          <Route path="/admin/timetable-settings" element={<AdminTimetableSettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

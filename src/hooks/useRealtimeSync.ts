@@ -15,27 +15,36 @@ interface UseRealtimeSyncOptions {
   channelKey: string;
   tables: RealtimeTableWatch[];
   onLoad: () => Promise<void>;
+  onRealtimeChange?: () => void;
   enabled?: boolean;
+  initialSilent?: boolean;
   debounceMs?: number;
   focusThrottleMs?: number;
   fallbackPollMs?: number;
+  periodicRefreshMs?: number;
 }
 
 export function useRealtimeSync({
   channelKey,
   tables,
   onLoad,
+  onRealtimeChange,
   enabled = true,
+  initialSilent = false,
   debounceMs = 250,
   focusThrottleMs = 2000,
   fallbackPollMs = 30000,
+  periodicRefreshMs,
 }: UseRealtimeSyncOptions) {
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialSilent);
   const [refreshing, setRefreshing] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('connecting');
 
   const onLoadRef = useRef(onLoad);
   onLoadRef.current = onLoad;
+
+  const onRealtimeChangeRef = useRef(onRealtimeChange);
+  onRealtimeChangeRef.current = onRealtimeChange;
 
   const tablesRef = useRef(tables);
   tablesRef.current = tables;
@@ -104,7 +113,7 @@ export function useRealtimeSync({
     }
 
     setRealtimeStatus('connecting');
-    void runLoad(false);
+    void runLoad(initialSilent);
 
     const instanceChannelKey = `${channelKey}:${++channelSeqRef.current}`;
     const channel = supabase.channel(instanceChannelKey);
@@ -125,6 +134,7 @@ export function useRealtimeSync({
           ) {
             return;
           }
+          onRealtimeChangeRef.current?.();
           scheduleSilentRefresh();
         },
       );
@@ -185,6 +195,20 @@ export function useRealtimeSync({
 
     return () => window.clearInterval(timer);
   }, [enabled, fallbackPollMs, realtimeStatus, runLoad]);
+
+  // Optional periodic background refresh (e.g. 30s SWR refresh while tab is visible)
+  useEffect(() => {
+    if (!enabled || !periodicRefreshMs) return;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        onRealtimeChangeRef.current?.();
+        void runLoad(true);
+      }
+    }, periodicRefreshMs);
+
+    return () => window.clearInterval(timer);
+  }, [enabled, periodicRefreshMs, runLoad]);
 
   return {
     loading,
