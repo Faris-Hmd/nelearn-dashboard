@@ -75,6 +75,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const { data: leaderRow } = await supabase
+      .from('cohort_leaders')
+      .select('cohort_id, full_name, cohorts(department_id, semester)')
+      .eq('auth_user_id', userId)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (leaderRow) {
+      const cohortInfo = (leaderRow as unknown as {
+        cohort_id: number;
+        full_name: string;
+        cohorts: { department_id: number; semester: number } | null;
+      });
+      setRoleInfo({
+        role: 'cohort_leader',
+        doctorId: null,
+        leaderCohortId: cohortInfo.cohort_id,
+        leaderDepartmentId: cohortInfo.cohorts?.department_id ?? null,
+        leaderSemester: cohortInfo.cohorts?.semester ?? null,
+        fullName: cohortInfo.full_name,
+        title: isRTL ? 'قائد الدفعة' : 'Cohort Leader',
+        email,
+      });
+      setLoading(false);
+      return;
+    }
+
     const { data: studRow } = await supabase
       .from('students')
       .select('student_id')

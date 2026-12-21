@@ -11,8 +11,10 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
+import { CohortLeaderModal } from '../components/CohortLeaderModal';
 import { LoadingBar, LoadingSpinner } from '../components/LoadingIndicator';
 import { MoveCohortModal } from '../components/MoveCohortModal';
 import { RolloverModal } from '../components/RolloverModal';
@@ -21,11 +23,12 @@ import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { getCached, invalidateCache, setCached } from '../lib/queryCache';
 import { supabase } from '../lib/supabase';
-import type { CohortRow, CohortSubgroupRow, DepartmentRow } from '../lib/types';
+import type { CohortLeaderRow, CohortRow, CohortSubgroupRow, DepartmentRow } from '../lib/types';
 
 const COHORTS_TABLES = [
   { table: 'cohorts' },
   { table: 'cohort_subgroups' },
+  { table: 'cohort_leaders' },
   { table: 'departments' },
   { table: 'students' },
 ];
@@ -35,6 +38,7 @@ const COHORTS_CACHE_KEY = 'cohorts:all';
 interface CohortsCachePayload {
   cohorts: CohortRow[];
   subgroups: CohortSubgroupRow[];
+  leaders: CohortLeaderRow[];
   departments: DepartmentRow[];
 }
 
@@ -43,10 +47,12 @@ export const AdminCohortsPage: React.FC = () => {
   const initialCache = useMemo(() => getCached<CohortsCachePayload>(COHORTS_CACHE_KEY), []);
   const [cohorts, setCohorts] = useState<CohortRow[]>(() => initialCache?.data.cohorts ?? []);
   const [subgroups, setSubgroups] = useState<CohortSubgroupRow[]>(() => initialCache?.data.subgroups ?? []);
+  const [leaders, setLeaders] = useState<CohortLeaderRow[]>(() => initialCache?.data.leaders ?? []);
   const [departments, setDepartments] = useState<DepartmentRow[]>(() => initialCache?.data.departments ?? []);
   const [deptFilter, setDeptFilter] = useState<number>(0);
   const [semFilter, setSemFilter] = useState<number>(0);
   const [moveSemester, setMoveSemester] = useState<number | null>(null);
+  const [leaderCohort, setLeaderCohort] = useState<CohortRow | null>(null);
   const [rolloverOpen, setRolloverOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -57,24 +63,29 @@ export const AdminCohortsPage: React.FC = () => {
     if (cached?.fresh) {
       setCohorts(cached.data.cohorts);
       setSubgroups(cached.data.subgroups);
+      setLeaders(cached.data.leaders ?? []);
       setDepartments(cached.data.departments);
       return;
     }
 
-    const [cRes, sgRes, dRes] = await Promise.all([
+    const [cRes, sgRes, lRes, dRes] = await Promise.all([
       supabase.from('cohorts').select('*').order('semester').order('department_id'),
       supabase.from('cohort_subgroups').select('*').order('cohort_id').order('code'),
+      supabase.from('cohort_leaders').select('*').eq('is_active', true),
       supabase.from('departments').select('*').order('id'),
     ]);
     const nextCohorts = (cRes.data ?? []) as CohortRow[];
     const nextSubgroups = (sgRes.data ?? []) as CohortSubgroupRow[];
+    const nextLeaders = (lRes.data ?? []) as CohortLeaderRow[];
     const nextDepartments = (dRes.data ?? []) as DepartmentRow[];
     setCohorts(nextCohorts);
     setSubgroups(nextSubgroups);
+    setLeaders(nextLeaders);
     setDepartments(nextDepartments);
     setCached<CohortsCachePayload>(COHORTS_CACHE_KEY, {
       cohorts: nextCohorts,
       subgroups: nextSubgroups,
+      leaders: nextLeaders,
       departments: nextDepartments,
     });
   }, []);
@@ -370,6 +381,25 @@ export const AdminCohortsPage: React.FC = () => {
                                 {isRTL ? 'المقررات' : 'Courses'}
                               </span>
                             </Link>
+                            <button
+                              type="button"
+                              onClick={() => setLeaderCohort(c)}
+                              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                                leaders.some((l) => l.cohort_id === c.id)
+                                  ? 'border-[#00A450]/30 bg-[#E6F7EE] text-[#00A450]'
+                                  : 'border-[#E6DDD2] bg-white hover:bg-[#F6ECE4] text-[#5F5A54] hover:text-[#C46339]'
+                              }`}
+                              title={
+                                leaders.find((l) => l.cohort_id === c.id)?.full_name ||
+                                (isRTL ? 'تعيين قائد الدفعة' : 'Assign cohort leader')
+                              }
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span className="hidden sm:inline">
+                                {leaders.find((l) => l.cohort_id === c.id)?.full_name.split(' ')[0] ||
+                                  (isRTL ? 'القائد' : 'Leader')}
+                              </span>
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -423,6 +453,29 @@ export const AdminCohortsPage: React.FC = () => {
           invalidateCache('graduates:');
           invalidateCache('overview:');
           await refreshNow();
+        }}
+      />
+
+      <CohortLeaderModal
+        open={leaderCohort !== null}
+        cohort={leaderCohort}
+        cohortLabel={
+          leaderCohort
+            ? `${
+                (() => {
+                  const d = deptById.get(leaderCohort.department_id);
+                  return d ? (isRTL ? d.name_ar || d.name_en : d.name_en) : leaderCohort.department_id;
+                })()
+              } · ${t('semesterLabel')} ${leaderCohort.semester}`
+            : ''
+        }
+        currentLeader={
+          leaderCohort ? leaders.find((l) => l.cohort_id === leaderCohort.id) ?? null : null
+        }
+        onClose={() => setLeaderCohort(null)}
+        onSaved={() => {
+          invalidateCache('cohorts:');
+          void refreshNow();
         }}
       />
     </div>
