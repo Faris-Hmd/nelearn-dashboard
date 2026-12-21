@@ -588,7 +588,6 @@ export const HomeworkModal: React.FC<HomeworkModalProps> = ({
               </div>
             </div>
 
-            <p className="text-[11px] text-[#5F5A54]">{t('retentionHint')}</p>
           </div>
 
           {/* Grading & Late Policy */}

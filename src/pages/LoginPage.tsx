@@ -52,7 +52,6 @@ export const LoginPage: React.FC = () => {
         >
           <div>
             <h1 className="text-xl font-extrabold text-[#1A1A1A]">{t('signInTitle')}</h1>
-            <p className="text-xs text-[#5F5A54] mt-1">{t('retentionHint')}</p>
           </div>
 
           {shownError && (
