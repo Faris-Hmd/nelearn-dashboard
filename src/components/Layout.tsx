@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { Link, NavLink, Outlet } from 'react-router-dom';
 import {
   Award,
   BookOpen,
@@ -27,6 +27,15 @@ export const Layout: React.FC = () => {
   const { roleInfo, isRTL, t, toggleLang, signOut } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const roleLabel =
+    roleInfo?.role === 'admin'
+      ? t('roleAdmin')
+      : roleInfo?.role === 'cohort_leader'
+        ? isRTL
+          ? 'قائد الدفعة'
+          : 'Cohort Leader'
+        : t('roleDoctor');
 
   const navSections = [
     ...(roleInfo?.role === 'admin'
@@ -74,7 +83,21 @@ export const Layout: React.FC = () => {
             ],
           },
         ]
-      : [
+      : roleInfo?.role === 'cohort_leader'
+        ? [
+            {
+              id: 'leader',
+              label: isRTL ? 'إدارة الدفعة' : 'My Cohort',
+              items: [
+                { to: '/', label: t('navOverview'), icon: LayoutDashboard, end: true },
+                { to: '/leader/students', label: isRTL ? 'طلاب الدفعة' : 'Cohort Students', icon: GraduationCap, end: false },
+                { to: '/leader/timetable', label: isRTL ? 'الجدول' : 'Timetable', icon: CalendarDays, end: false },
+                { to: '/courses', label: t('navCourseMaterials'), icon: FolderUp, end: false },
+                { to: '/homeworks', label: t('navHomeworks'), icon: ClipboardList, end: false },
+              ],
+            },
+          ]
+        : [
           {
             id: 'teaching',
             label: isRTL ? 'التدريس' : 'Teaching',
@@ -153,7 +176,11 @@ export const Layout: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-          <div className="flex items-center gap-2">
+          <Link
+            to="/profile"
+            className="flex items-center gap-2 rounded-xl px-1.5 py-1 hover:bg-white/10 transition-colors"
+            title={isRTL ? 'الملف الشخصي' : 'My Profile'}
+          >
             <div
               className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 ${
                 roleInfo?.role === 'admin'
@@ -170,10 +197,10 @@ export const Layout: React.FC = () => {
                   roleInfo?.role === 'admin' ? 'text-[#E59F52]' : 'text-[#F0A382]'
                 }`}
               >
-                {roleInfo?.role === 'admin' ? t('roleAdmin') : t('roleDoctor')}
+                {roleLabel}
               </p>
             </div>
-          </div>
+          </Link>
 
           <span className="h-5 w-px bg-white/15 hidden sm:inline-block" />
 
@@ -239,25 +266,31 @@ export const Layout: React.FC = () => {
             </div>
 
             <div className="px-4 py-3 border-b border-white/10 flex items-center gap-3">
-              <div
-                className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-extrabold shrink-0 ${
-                  roleInfo?.role === 'admin'
-                    ? 'bg-[#D08030]/20 text-[#E59F52]'
-                    : 'bg-[#C46339]/25 text-[#F6ECE4]'
-                }`}
+              <Link
+                to="/profile"
+                onClick={() => setMobileOpen(false)}
+                className="flex items-center gap-3 min-w-0 flex-1"
               >
-                {avatarChar}
-              </div>
-              <div className="min-w-0 flex-1 leading-tight">
-                <p
-                  className={`text-[11px] font-bold truncate ${
-                    roleInfo?.role === 'admin' ? 'text-[#E59F52]' : 'text-[#F0A382]'
+                <div
+                  className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-extrabold shrink-0 ${
+                    roleInfo?.role === 'admin'
+                      ? 'bg-[#D08030]/20 text-[#E59F52]'
+                      : 'bg-[#C46339]/25 text-[#F6ECE4]'
                   }`}
                 >
-                  {roleInfo?.role === 'admin' ? t('roleAdmin') : t('roleDoctor')}
-                </p>
-                <p className="text-sm font-extrabold text-white truncate mt-0.5">{displayName}</p>
-              </div>
+                  {avatarChar}
+                </div>
+                <div className="min-w-0 flex-1 leading-tight">
+                  <p
+                    className={`text-[11px] font-bold truncate ${
+                      roleInfo?.role === 'admin' ? 'text-[#E59F52]' : 'text-[#F0A382]'
+                    }`}
+                  >
+                    {roleLabel}
+                  </p>
+                  <p className="text-sm font-extrabold text-white truncate mt-0.5">{displayName}</p>
+                </div>
+              </Link>
               <button
                 onClick={() => {
                   setMobileOpen(false);

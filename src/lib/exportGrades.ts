@@ -28,12 +28,29 @@ export function downloadCsvWithBom(filename: string, headers: string[], rows: un
 export function downloadXlsx(opts: {
   filename: string;
   sheetName: string;
+  title?: string;
+  subtitle?: string;
   headers: string[];
   rows: Array<Array<string | number>>;
   isRTL: boolean;
 }) {
-  const aoa = [opts.headers, ...opts.rows];
+  const aoa: Array<Array<string | number>> = [];
+  const merges: XLSX.Range[] = [];
+  if (opts.title) {
+    aoa.push([opts.title]);
+    merges.push({ s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: Math.max(0, opts.headers.length - 1) } });
+  }
+  if (opts.subtitle) {
+    aoa.push([opts.subtitle]);
+    merges.push({ s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: Math.max(0, opts.headers.length - 1) } });
+  }
+  if (opts.title || opts.subtitle) {
+    aoa.push([]);
+  }
+  aoa.push(opts.headers, ...opts.rows);
+
   const ws = XLSX.utils.aoa_to_sheet(aoa);
+  if (merges.length > 0) ws['!merges'] = merges;
 
   // Auto-size columns cleanly so Arabic names & timestamps fit without truncation
   ws['!cols'] = opts.headers.map((h, colIdx) => {
@@ -42,7 +59,7 @@ export function downloadXlsx(opts: {
       const cellLen = String(r[colIdx] ?? '').length;
       if (cellLen > maxLen) maxLen = cellLen;
     }
-    return { wch: Math.min(48, Math.max(12, maxLen + 4)) };
+    return { wch: Math.min(48, Math.max(colIdx === 0 ? 6 : 12, maxLen + 4)) };
   });
 
   ws['!views'] = [{ rightToLeft: opts.isRTL }];
@@ -112,7 +129,7 @@ export function openPrintableReport(opts: {
     </div>
     <div class="brand">NELEARN <span>نيليرن</span></div>
   </div>
-  <div class="stats">${statCards}</div>
+  ${statCards ? `<div class="stats">${statCards}</div>` : ''}
   <table>
     <thead><tr>${ths}</tr></thead>
     <tbody>${trs}</tbody>
@@ -127,6 +144,62 @@ export function openPrintableReport(opts: {
     w.document.write(html);
     w.document.close();
   }
+}
+
+export function downloadWordDoc(opts: {
+  filename: string;
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: Array<Array<string | number>>;
+  isRTL: boolean;
+}) {
+  const dir = opts.isRTL ? 'rtl' : 'ltr';
+  const ths = opts.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('');
+  const trs = opts.rows
+    .map(
+      (r) =>
+        `<tr>${r.map((c) => `<td>${escapeHtml(String(c ?? ''))}</td>`).join('')}</tr>`,
+    )
+    .join('');
+
+  const html = `<!doctype html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40"
+      lang="${opts.isRTL ? 'ar' : 'en'}" dir="${dir}">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(opts.title)}</title>
+  <style>
+    body { font-family: Arial, Tahoma, sans-serif; color: #1A1A1A; direction: ${dir}; }
+    h1 { font-size: 18pt; margin: 0 0 4px 0; color: #1A1A1A; }
+    p.sub { font-size: 10pt; color: #5F5A54; margin: 0 0 14px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 10pt; }
+    th { background: #C46339; color: #ffffff; font-weight: bold; padding: 6px 8px; border: 1px solid #C46339; text-align: ${opts.isRTL ? 'right' : 'left'}; }
+    td { padding: 5px 8px; border: 1px solid #E6DDD2; text-align: ${opts.isRTL ? 'right' : 'left'}; }
+    tr:nth-child(even) td { background: #FAF7F2; }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(opts.title)}</h1>
+  ${opts.subtitle ? `<p class="sub">${escapeHtml(opts.subtitle)}</p>` : ''}
+  <table>
+    <thead><tr>${ths}</tr></thead>
+    <tbody>${trs}</tbody>
+  </table>
+</body>
+</html>`;
+
+  const blob = new Blob(['\uFEFF' + html], { type: 'application/msword;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = opts.filename.endsWith('.doc') ? opts.filename : `${opts.filename}.doc`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 function escapeHtml(s: string): string {

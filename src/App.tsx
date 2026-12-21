@@ -19,6 +19,15 @@ const AdminTimetablePage = lazy(() => import('./pages/AdminTimetablePage').then(
 const AdminTimetableSettingsPage = lazy(() =>
   import('./pages/AdminTimetableSettingsPage').then((m) => ({ default: m.AdminTimetableSettingsPage })),
 );
+const LeaderStudentsPage = lazy(() =>
+  import('./pages/LeaderStudentsPage').then((m) => ({ default: m.LeaderStudentsPage })),
+);
+const LeaderTimetablePage = lazy(() =>
+  import('./pages/LeaderTimetablePage').then((m) => ({ default: m.LeaderTimetablePage })),
+);
+const ProfilePage = lazy(() =>
+  import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })),
+);
 
 const PageSpinner = () => (
   <div className="py-16 flex items-center justify-center">
@@ -58,6 +67,9 @@ const AppRoutes: React.FC = () => {
           <Route path="/admin/cohorts" element={<AdminCohortsPage />} />
           <Route path="/admin/timetable" element={<AdminTimetablePage />} />
           <Route path="/admin/timetable-settings" element={<AdminTimetableSettingsPage />} />
+          <Route path="/leader/students" element={<LeaderStudentsPage />} />
+          <Route path="/leader/timetable" element={<LeaderTimetablePage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
