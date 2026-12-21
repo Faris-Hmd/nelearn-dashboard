@@ -425,28 +425,77 @@ export const HomeworkDetailPage: React.FC = () => {
       if (upErr) throw upErr;
 
       // Save individual member overrides if group project
+      const gradedAt = new Date().toISOString();
+      const gradeType =
+        hw.category === 'lab' || hw.category === 'practice' ? hw.category : 'homework';
+      const gradeRows: Array<Record<string, unknown>> = [];
+
       if (selectedItem.kind === 'group') {
         for (const m of selectedItem.members) {
           const ov = memberOverrides[m.student_id];
-          if (!ov) continue;
           const ovScore =
-            hw.grading_mode === 'score' && ov.score.trim() !== ''
+            ov && hw.grading_mode === 'score' && ov.score.trim() !== ''
               ? Number(ov.score)
               : null;
           const ovChecked =
-            hw.grading_mode === 'check' && ov.checked !== ''
+            ov && hw.grading_mode === 'check' && ov.checked !== ''
               ? ov.checked === 'yes'
               : null;
-          await supabase
-            .from('homework_group_members')
-            .update({
-              score_override: ovScore,
-              checked_override: ovChecked,
-              feedback_override: ov.feedback.trim() || null,
-            })
-            .eq('group_id', m.group_id)
-            .eq('student_id', m.student_id);
+          const ovFeedback = ov ? ov.feedback.trim() || null : null;
+
+          if (ov) {
+            await supabase
+              .from('homework_group_members')
+              .update({
+                score_override: ovScore,
+                checked_override: ovChecked,
+                feedback_override: ovFeedback,
+              })
+              .eq('group_id', m.group_id)
+              .eq('student_id', m.student_id);
+          }
+
+          gradeRows.push({
+            student_id: m.student_id,
+            course_id: hw.course_id,
+            homework_id: hw.id,
+            grade_type: gradeType,
+            grading_mode: hw.grading_mode,
+            title: hw.title,
+            title_ar: hw.title_ar ?? null,
+            term_label: hw.term_label ?? null,
+            max_score: hw.max_score ?? null,
+            score: hw.grading_mode === 'score' ? (ovScore ?? parsedScore) : null,
+            is_checked: hw.grading_mode === 'check' ? (ovChecked ?? checkedInput) : null,
+            feedback: ovFeedback ?? (feedbackInput.trim() || null),
+            graded_by: graderId,
+            graded_at: gradedAt,
+          });
         }
+      } else {
+        gradeRows.push({
+          student_id: selectedItem.submission.student_id,
+          course_id: hw.course_id,
+          homework_id: hw.id,
+          grade_type: gradeType,
+          grading_mode: hw.grading_mode,
+          title: hw.title,
+          title_ar: hw.title_ar ?? null,
+          term_label: hw.term_label ?? null,
+          max_score: hw.max_score ?? null,
+          score: parsedScore,
+          is_checked: hw.grading_mode === 'check' ? checkedInput : null,
+          feedback: feedbackInput.trim() || null,
+          graded_by: graderId,
+          graded_at: gradedAt,
+        });
+      }
+
+      if (gradeRows.length > 0) {
+        const { error: gradeErr } = await supabase
+          .from('student_grades')
+          .upsert(gradeRows, { onConflict: 'homework_id,student_id' });
+        if (gradeErr) throw gradeErr;
       }
 
       // Send notification to graded student / group
@@ -484,16 +533,70 @@ export const HomeworkDetailPage: React.FC = () => {
     setBusyAction(true);
     try {
       const { data: userData } = await supabase.auth.getUser();
+      const graderId = userData.user?.id ?? null;
+      const gradedAt = new Date().toISOString();
+      const ungradedSubs = submissions.filter((s) => s.status !== 'graded');
+
       await supabase
         .from('homework_submissions')
         .update({
           status: 'graded',
           is_checked: true,
           score: hw.grading_mode === 'score' ? hw.max_score : null,
-          graded_by: userData.user?.id ?? null,
-          graded_at: new Date().toISOString(),
+          graded_by: graderId,
+          graded_at: gradedAt,
         })
         .in('id', ungradedIds);
+
+      const gradeType =
+        hw.category === 'lab' || hw.category === 'practice' ? hw.category : 'homework';
+      const gradeRows: Array<Record<string, unknown>> = [];
+      for (const s of ungradedSubs) {
+        if (s.group_id) {
+          const grpMembers = members.filter((m) => m.group_id === s.group_id);
+          for (const m of grpMembers) {
+            gradeRows.push({
+              student_id: m.student_id,
+              course_id: hw.course_id,
+              homework_id: hw.id,
+              grade_type: gradeType,
+              grading_mode: hw.grading_mode,
+              title: hw.title,
+              title_ar: hw.title_ar ?? null,
+              term_label: hw.term_label ?? null,
+              max_score: hw.max_score ?? null,
+              score: hw.grading_mode === 'score' ? (m.score_override ?? hw.max_score) : null,
+              is_checked: hw.grading_mode === 'check' ? (m.checked_override ?? true) : null,
+              feedback: m.feedback_override ?? s.feedback ?? null,
+              graded_by: graderId,
+              graded_at: gradedAt,
+            });
+          }
+        } else {
+          gradeRows.push({
+            student_id: s.student_id,
+            course_id: hw.course_id,
+            homework_id: hw.id,
+            grade_type: gradeType,
+            grading_mode: hw.grading_mode,
+            title: hw.title,
+            title_ar: hw.title_ar ?? null,
+            term_label: hw.term_label ?? null,
+            max_score: hw.max_score ?? null,
+            score: hw.grading_mode === 'score' ? hw.max_score : null,
+            is_checked: true,
+            feedback: s.feedback ?? null,
+            graded_by: graderId,
+            graded_at: gradedAt,
+          });
+        }
+      }
+      if (gradeRows.length > 0) {
+        const { error: gradeErr } = await supabase
+          .from('student_grades')
+          .upsert(gradeRows, { onConflict: 'homework_id,student_id' });
+        if (gradeErr) throw gradeErr;
+      }
 
       await refreshNow();
       showToast(t('gradeSaved'));

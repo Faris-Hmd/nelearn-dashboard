@@ -1,13 +1,61 @@
 export type Lang = 'ar' | 'en';
 
-export type UserRole = 'doctor' | 'admin';
+export type UserRole = 'doctor' | 'admin' | 'cohort_leader';
 
 export interface AuthRoleInfo {
   role: UserRole;
   doctorId: number | null;
+  leaderCohortId?: number | null;
+  leaderDepartmentId?: number | null;
+  leaderSemester?: number | null;
   fullName: string;
   title: string | null;
   email: string;
+}
+
+export interface CohortLeaderRow {
+  id: number;
+  cohort_id: number;
+  auth_user_id: string;
+  student_id: string | null;
+  full_name: string;
+  email: string | null;
+  is_active: boolean;
+  assigned_at: string;
+  ended_at: string | null;
+}
+
+export interface TimetableSlotRow {
+  id: number;
+  department_id: number;
+  semester: number;
+  course_id: number | null;
+  session_type: string;
+  title: string;
+  title_ar: string | null;
+  instructor: string | null;
+  instructor_ar: string | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  room: string | null;
+  is_active: boolean;
+  visible_semesters: number[] | null;
+}
+
+export interface CalendarEventRow {
+  id: number;
+  academic_year: string;
+  department_id: number | null;
+  semesters: number[] | null;
+  event_type: string;
+  title: string;
+  title_ar: string | null;
+  notes: string | null;
+  notes_ar: string | null;
+  event_date: string;
+  end_date: string | null;
+  sort_order: number;
 }
 
 export interface CourseRow {
@@ -42,6 +90,36 @@ export type SubmissionMode = 'individual' | 'group';
 export type GroupFormation = 'student_formed' | 'doctor_assigned';
 export type GradingMode = 'check' | 'score';
 export type HomeworkStatus = 'draft' | 'published' | 'closed';
+export type GradeType =
+  | 'homework'
+  | 'quiz'
+  | 'midterm'
+  | 'final'
+  | 'lab'
+  | 'practice'
+  | 'participation'
+  | 'other';
+
+export interface StudentGradeRow {
+  id: number;
+  student_id: string;
+  course_id: number;
+  homework_id: number | null;
+  grade_type: GradeType;
+  grading_mode: GradingMode;
+  title: string;
+  title_ar: string | null;
+  term_label: string | null;
+  max_score: number | null;
+  weight: number | null;
+  score: number | null;
+  is_checked: boolean | null;
+  feedback: string | null;
+  graded_by: string | null;
+  graded_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface HomeworkRow {
   id: number;

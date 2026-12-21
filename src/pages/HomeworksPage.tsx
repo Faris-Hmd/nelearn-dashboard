@@ -29,6 +29,7 @@ import type {
   HomeworkRow,
   HomeworkStatus,
   HomeworkSubmissionRow,
+  StudentGradeRow,
 } from '../lib/types';
 
 const HOMEWORKS_TABLES = [
@@ -134,7 +135,11 @@ export const HomeworksPage: React.FC = () => {
     if (!window.confirm(t('deleteHwConfirm'))) return;
     setDeletingId(hw.id);
     try {
-      await supabase.from('homeworks').delete().eq('id', hw.id);
+      const { error } = await supabase.from('homeworks').delete().eq('id', hw.id);
+      if (error) {
+        window.alert(error.message);
+        return;
+      }
       await refreshNow();
     } finally {
       setDeletingId(null);
@@ -174,20 +179,44 @@ export const HomeworksPage: React.FC = () => {
     students.sort((a, b) => a.full_name.localeCompare(b.full_name));
 
     const hwIds = courseHws.map((h) => h.id);
-    const [{ data: allSubs }, { data: allMems }] = hwIds.length
-      ? await Promise.all([
-          supabase.from('homework_submissions').select('*').in('homework_id', hwIds),
-          supabase.from('homework_group_members').select('*').in('homework_id', hwIds),
-        ])
-      : [{ data: [] }, { data: [] }];
+    const [{ data: allSubs }, { data: allMems }, { data: allGrades }] = await Promise.all([
+      hwIds.length
+        ? supabase.from('homework_submissions').select('*').in('homework_id', hwIds)
+        : Promise.resolve({ data: [] }),
+      hwIds.length
+        ? supabase.from('homework_group_members').select('*').in('homework_id', hwIds)
+        : Promise.resolve({ data: [] }),
+      supabase.from('student_grades').select('*').eq('course_id', cId).order('graded_at', { ascending: true }),
+    ]);
 
     const subs = (allSubs ?? []) as HomeworkSubmissionRow[];
     const mems = (allMems ?? []) as HomeworkGroupMemberRow[];
+    const grades = (allGrades ?? []) as StudentGradeRow[];
+
+    const extraColumns: Array<{ key: string; label: string; rowsByStudent: Map<string, StudentGradeRow> }> = [];
+    const extraColMap = new Map<string, { key: string; label: string; rowsByStudent: Map<string, StudentGradeRow> }>();
+    for (const g of grades) {
+      if (g.homework_id != null && hwIds.includes(g.homework_id)) continue;
+      const baseTitle = isRTL ? g.title_ar || g.title : g.title;
+      const isDeletedHw = g.homework_id == null && (g.grade_type === 'homework' || g.grade_type === 'lab' || g.grade_type === 'practice');
+      const colKey = `${g.grade_type}:${g.homework_id ?? 'none'}:${g.title}:${g.term_label ?? ''}`;
+      let col = extraColMap.get(colKey);
+      if (!col) {
+        const label = isDeletedHw
+          ? `${baseTitle} (${isRTL ? 'واجب محذوف' : 'Deleted HW'})`
+          : baseTitle;
+        col = { key: colKey, label, rowsByStudent: new Map() };
+        extraColMap.set(colKey, col);
+        extraColumns.push(col);
+      }
+      col.rowsByStudent.set(g.student_id, g);
+    }
 
     const headers = [
       'Student ID',
       'Full Name',
       ...courseHws.map((h) => (isRTL ? h.title_ar || h.title : h.title)),
+      ...extraColumns.map((c) => c.label),
       'Submission %',
       'Total Score',
     ];
@@ -196,6 +225,7 @@ export const HomeworksPage: React.FC = () => {
       let submittedCount = 0;
       let totalScore = 0;
       const cols = courseHws.map((h) => {
+        const gradeRow = grades.find((g) => g.homework_id === h.id && g.student_id === st.student_id);
         const mem = mems.find((m) => m.homework_id === h.id && m.student_id === st.student_id);
         const sub =
           h.submission_mode === 'group'
@@ -203,21 +233,43 @@ export const HomeworksPage: React.FC = () => {
               ? subs.find((s) => s.homework_id === h.id && s.group_id === mem.group_id)
               : undefined
             : subs.find((s) => s.homework_id === h.id && !s.group_id && s.student_id === st.student_id);
-        if (!sub) return '—';
-        submittedCount++;
+        if (sub) submittedCount++;
         if (h.grading_mode === 'score') {
-          const eff = mem?.score_override != null ? mem.score_override : sub.score;
+          const eff =
+            gradeRow?.score != null
+              ? gradeRow.score
+              : mem?.score_override != null
+                ? mem.score_override
+                : sub?.score;
           if (eff != null) {
             totalScore += Number(eff);
             return eff;
           }
-          return 'Submitted';
+          return sub ? 'Submitted' : '—';
         }
-        const chk = mem?.checked_override != null ? mem.checked_override : sub.is_checked;
-        return chk == null ? 'Submitted' : chk ? '✓' : '!';
+        const chk =
+          gradeRow?.is_checked != null
+            ? gradeRow.is_checked
+            : mem?.checked_override != null
+              ? mem.checked_override
+              : sub?.is_checked;
+        if (chk != null) return chk ? '✓' : '!';
+        return sub ? 'Submitted' : '—';
+      });
+      const extraVals = extraColumns.map((c) => {
+        const g = c.rowsByStudent.get(st.student_id);
+        if (!g) return '—';
+        if (g.grading_mode === 'score') {
+          if (g.score != null) {
+            totalScore += Number(g.score);
+            return g.score;
+          }
+          return '—';
+        }
+        return g.is_checked == null ? '—' : g.is_checked ? '✓' : '!';
       });
       const pct = courseHws.length > 0 ? Math.round((submittedCount / courseHws.length) * 100) : 0;
-      return [st.student_id, st.full_name, ...cols, `${pct}%`, totalScore];
+      return [st.student_id, st.full_name, ...cols, ...extraVals, `${pct}%`, totalScore];
     });
 
     return { course, courseHws, headers, rows };
@@ -259,17 +311,17 @@ export const HomeworksPage: React.FC = () => {
     <div className="space-y-5">
       <LoadingBar active={loading || refreshing || exportingFormat !== null} />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-extrabold text-[#1A1A1A]">{t('navHomeworks')}</h1>
+      <div className="flex items-start sm:items-center justify-between gap-3">
+        <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A1A1A] min-w-0 flex-1">{t('navHomeworks')}</h1>
         <button
           onClick={() => {
             setEditing(null);
             setModalOpen(true);
           }}
           disabled={courses.length === 0}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-sm font-bold shadow-sm cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#C46339] hover:bg-[#b0552f] disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <Plus className="w-4 h-4" />
+          <Plus className="w-4 h-4 shrink-0" />
           {t('createHomework')}
         </button>
       </div>
